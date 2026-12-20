@@ -57,7 +57,7 @@ final class Export
     }
 
     /**
-     * @param string|int|Closure(TRow, TKey): mixed $value key / property name, or a reader
+     * @param string|int|Closure(TRow, TKey): mixed $value key / `ArrayAccess` offset / property name, or a reader
      * @param float|null $width explicit width; computed from the content when omitted
      * @return $this
      */

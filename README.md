@@ -48,7 +48,7 @@ $book->save('products.xlsx');
 
 ### Export with a schema
 
-Describe the columns once, then pass any iterable. A column's value is an array key, an object property or a closure.
+Describe the columns once, then pass any iterable. A column's value is an array key, an `ArrayAccess` offset, an object property or a closure.
 
 ```php
 use Tamga\Export;
@@ -122,7 +122,9 @@ Styles are immutable and can be combined: `Style::number(2)->withBold()`. A styl
 - Sheet names are adjusted to Excel's rules (at most 31 characters, no `[ ] : * ? / \`) and made unique.
 - Dates are written as wall-clock time, without time-zone conversion.
 - Integers longer than 15 digits are written as text, so no digit is lost.
+- Text with line breaks wraps onto several lines in the cell.
 - Column widths are calculated automatically; `columnWidths()` or a column's `width:` sets them explicitly.
+- A sheet can hold up to 4 GiB of XML, roughly 50–85 million typical cells (ZIP64 is not supported yet). The row that would cross the limit throws an `OverflowException` right away; split very large exports across sheets or files.
 - Out of scope: formulas, colours, borders, merged cells, charts and reading files. For those, see [PhpSpreadsheet](https://github.com/PHPOffice/PhpSpreadsheet).
 
 ## Contributing

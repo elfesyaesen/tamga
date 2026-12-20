@@ -7,6 +7,7 @@ namespace Tamga\Tests;
 use DOMElement;
 use InvalidArgumentException;
 use OverflowException;
+use ReflectionProperty;
 use Tamga\Cell;
 use Tamga\Style;
 use Tamga\XlsxSheet;
@@ -147,5 +148,33 @@ final class LayoutTest extends TestCase
 
         $sheet->row(array_fill(0, XlsxSheet::MAX_COLUMNS, 1));
         self::assertSame(1, $sheet->rowCount());
+    }
+
+    public function testSheetSizeLimitFailsAtTheRowThatCrossesIt(): void
+    {
+        $book  = $this->book();
+        $sheet = $book->addSheet('Big');
+        $sheet->row(['first']);
+
+        // Writing 4 GiB is not practical in a test: pretend the sheet is
+        // almost full.
+        $bytes = new ReflectionProperty(XlsxSheet::class, 'bytes');
+        $bytes->setValue($sheet, XlsxSheet::MAX_SHEET_BYTES - 40);
+
+        $sheet->row([1]);         // <row r="2"><c r="A2"><v>1</v></c></row>: 39 bytes, still fits
+        $sheet->row([]);          // an empty row writes nothing
+
+        try {
+            $sheet->row(['does not fit']);
+            self::fail('The sheet size limit must be enforced when the row is written');
+        } catch (OverflowException $e) {
+            self::assertStringContainsString('"Big"', $e->getMessage());
+            self::assertStringContainsString('row 4', $e->getMessage());
+            self::assertSame(3, $sheet->rowCount(), 'The row that does not fit is not counted');
+        }
+
+        // The rows that fitted are saved normally.
+        $file = $this->save($book);
+        self::assertSame([['first'], [1]], $this->readBack($file)['Big']);
     }
 }

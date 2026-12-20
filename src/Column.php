@@ -4,13 +4,14 @@ declare(strict_types=1);
 
 namespace Tamga;
 
+use ArrayAccess;
 use Closure;
 use InvalidArgumentException;
 
 /**
  * One column of an `Export` schema: header + where the value comes from + style.
  *
- * `$value` is an array key / property name (`'price'`) or a reader
+ * `$value` is an array key / `ArrayAccess` offset / property name (`'price'`) or a reader
  * `fn ($row, $key) => …`. A string is ALWAYS a key — `'date'` is never
  * called as a function even though PHP considers it callable.
  *
@@ -51,13 +52,22 @@ final readonly class Column
         }
 
         if (is_object($row)) {
+            // ArrayObject, collections, ORM rows …: the key first, then a property.
+            if ($row instanceof ArrayAccess && $row->offsetExists($name)) {
+                return $row->offsetGet($name);
+            }
+
             $property = (string) $name;
 
             if (isset($row->{$property}) || property_exists($row, $property)) {
                 return $row->{$property};
             }
 
-            throw new InvalidArgumentException(sprintf('Object has no property "%s" (column "%s").', $property, $this->header));
+            throw new InvalidArgumentException(sprintf(
+                $row instanceof ArrayAccess ? 'Row has no key or property "%s" (column "%s").' : 'Object has no property "%s" (column "%s").',
+                $property,
+                $this->header,
+            ));
         }
 
         throw new InvalidArgumentException(sprintf('A row must be an array or an object, %s given (column "%s").', get_debug_type($row), $this->header));

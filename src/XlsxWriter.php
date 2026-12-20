@@ -101,7 +101,11 @@ final class XlsxWriter
         return $sheet;
     }
 
-    /** Writes to a temporary file in the target directory, then moves it into place with a single `rename`. */
+    /**
+     * Writes to a temporary file in the target directory, then moves it into
+     * place with a single `rename`. The file gets the usual permissions for a
+     * new file (`0666` minus the umask, e.g. `0644`).
+     */
     public function save(string $path): void
     {
         $this->close();
@@ -127,6 +131,11 @@ final class XlsxWriter
                 } finally {
                     fclose($out);
                 }
+
+                // `tempnam` creates the file as 0600 and `rename` keeps that
+                // mode; give it the permissions `fopen` would have, so a web
+                // server running as another user can still serve the file.
+                @chmod($tmp, 0666 & ~umask());
 
                 // `rename` replaces the target (on Windows too); deleting it
                 // first would leave a moment with no file at all.

@@ -23,7 +23,8 @@ use Stringable;
  * ── CELL VALUES ─────────────────────────────────────────────────────────
  *
  *   string             inline text (`inlineStr`); never a formula, even if it
- *                      starts with `=`; truncated to 32,767 characters
+ *                      starts with `=`; truncated to 32,767 characters; text
+ *                      with line breaks is wrapped
  *   int                number; TEXT when longer than 15 digits, because Excel
  *                      would round it
  *   float              number; NaN/INF become an empty cell
@@ -50,6 +51,13 @@ final class XlsxSheet
     private const AUTO_MAX_WIDTH = 60;
     private const AUTO_PADDING   = 2;
     private const BOOL_WIDTH     = 6;
+
+    /**
+     * The most row XML one sheet may hold. A ZIP entry without ZIP64 is at
+     * most 4 GiB; 2 MiB stay free for the sheet's header and footer (`<cols>`
+     * for every column is about 1 MiB).
+     */
+    public const MAX_SHEET_BYTES = 0xFFFF_FFFF - 2 * 1_048_576;
 
     /** Rows are collected in memory up to this size, then written in one go. */
     private const BUFFER_SIZE = 65_536;
@@ -82,6 +90,9 @@ final class XlsxSheet
     private string $buffer = '';
 
     private int $rowCount = 0;
+
+    /** Bytes of row XML written so far (buffered or on disk). */
+    private int $bytes = 0;
 
     private int $lastColumn = -1;
 
@@ -206,13 +217,28 @@ final class XlsxSheet
             }
         }
 
+        if ($xml !== '') {
+            $xml = '<row r="' . $r . '">' . $xml . '</row>';
+
+            // Fail at the row that crosses the limit, not minutes later when
+            // the workbook is saved.
+            if ($this->bytes + strlen($xml) > self::MAX_SHEET_BYTES) {
+                throw new OverflowException(sprintf(
+                    'Sheet "%s" would exceed 4 GiB of XML at row %d; ZIP64 is not supported. Split the data across sheets or workbooks.',
+                    $this->name,
+                    $r,
+                ));
+            }
+        }
+
         $this->rowCount = $r;
 
         if ($xml === '') {
             return $this;
         }
 
-        $this->buffer .= '<row r="' . $r . '">' . $xml . '</row>';
+        $this->bytes  += strlen($xml);
+        $this->buffer .= $xml;
 
         if (strlen($this->buffer) >= self::BUFFER_SIZE) {
             $this->flush();
@@ -505,6 +531,8 @@ final class XlsxSheet
             return '';
         }
 
+        $wrap = false;
+
         if (strlen($value) <= self::MAX_CELL_TEXT && preg_match('/[^\x20-\x7E]/', $value) === 0) {
             // Printable ASCII: nothing to clean, one line, one byte per character.
             $width = strlen($value);
@@ -524,6 +552,9 @@ final class XlsxSheet
             }
 
             if (str_contains($value, "\n")) {
+                // Shown on several lines (wrapped), so the width is that of
+                // the longest line.
+                $wrap  = true;
                 $width = 0;
 
                 foreach (explode("\n", $value) as $line) {
@@ -538,7 +569,7 @@ final class XlsxSheet
             $widths[$c] = $width;
         }
 
-        return '<c r="' . $ref . '"' . $this->styleAttr($style) . ' t="inlineStr"><is><t xml:space="preserve">'
+        return '<c r="' . $ref . '"' . $this->styleAttr($style, $wrap) . ' t="inlineStr"><is><t xml:space="preserve">'
             . htmlspecialchars($value, ENT_XML1 | ENT_NOQUOTES, 'UTF-8')
             . '</t></is></c>';
     }
@@ -602,9 +633,9 @@ final class XlsxSheet
         return '<c r="' . $ref . '"' . $this->styleAttr($style) . '><v>' . $text . '</v></c>';
     }
 
-    private function styleAttr(Style $style): string
+    private function styleAttr(Style $style, bool $wrap = false): string
     {
-        $id = $this->styles->id($style);
+        $id = $this->styles->id($style, $wrap);
 
         return $id === 0 ? '' : ' s="' . $id . '"';
     }

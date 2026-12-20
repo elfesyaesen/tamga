@@ -48,7 +48,7 @@ $book->save('products.xlsx');
 
 ### Şema ile dışa aktarmak
 
-Sütunları bir kez tanımlayın, ardından herhangi bir iterable verin. Sütunun değeri bir dizi anahtarı, bir nesne özelliği ya da bir closure olabilir.
+Sütunları bir kez tanımlayın, ardından herhangi bir iterable verin. Sütunun değeri bir dizi anahtarı, bir `ArrayAccess` anahtarı, bir nesne özelliği ya da bir closure olabilir.
 
 ```php
 use Tamga\Export;
@@ -122,7 +122,9 @@ Ondalık ve binlik ayırıcılar dosyaya yazılmaz; Excel bunları okuyanın bö
 - Sayfa adları Excel kurallarına uyarlanır (en fazla 31 karakter, `[ ] : * ? / \` yok) ve tekilleştirilir.
 - Tarihler saat dilimi çevrilmeden, duvar saati olarak yazılır.
 - 15 haneden uzun tamsayılar hiçbir hane kaybolmasın diye metin olarak yazılır.
+- Satır sonu içeren metinler hücrede birden fazla satıra kaydırılarak gösterilir.
 - Sütun genişlikleri otomatik hesaplanır; `columnWidths()` ya da sütunun `width:` parametresiyle elle verilebilir.
+- Bir sayfa en fazla 4 GiB XML tutabilir; bu, tipik verilerle kabaca 50–85 milyon hücre eder (ZIP64 henüz desteklenmiyor). Sınırı aşacak satır yazılırken hemen `OverflowException` fırlatılır; çok büyük dışa aktarmaları sayfalara ya da dosyalara bölün.
 - Kapsam dışı: formüller, renkler, kenarlıklar, birleştirilmiş hücreler, grafikler ve dosya okuma. Bunlar için [PhpSpreadsheet](https://github.com/PHPOffice/PhpSpreadsheet)'e bakın.
 
 ## Katkıda bulunmak

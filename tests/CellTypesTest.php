@@ -214,6 +214,34 @@ final class CellTypesTest extends TestCase
         self::assertNull($this->formatOf($file, $this->mustCell($xp, 'D1')), 'null means default');
     }
 
+    public function testTextWithLineBreaksWraps(): void
+    {
+        [$file, $xp] = $this->writeRow([
+            "line one\nline two",
+            'single line',
+            new Cell("bold\r\nwrapped", Style::bold()),
+            new Cell('bold only', Style::bold()),
+            "Çok satırlı\nmetin",
+        ]);
+
+        $wraps = function (string $ref) use ($file, $xp): bool {
+            $styles = $this->xpath($this->part($file, 'xl/styles.xml'));
+            $index  = (int) ($this->mustCell($xp, $ref)->getAttribute('s') ?: '0');
+
+            return $this->nodeCount($styles, '//m:cellXfs/m:xf[' . ($index + 1) . ']/m:alignment[@wrapText="1"]') === 1;
+        };
+
+        self::assertTrue($wraps('A1'), 'text with a line break wraps');
+        self::assertFalse($wraps('B1'), 'single-line text does not wrap');
+        self::assertTrue($wraps('C1'));
+        self::assertTrue($this->isBold($file, $this->mustCell($xp, 'C1')), 'wrapping keeps the bold style');
+        self::assertFalse($wraps('D1'), 'the same style without a line break does not wrap');
+        self::assertTrue($this->isBold($file, $this->mustCell($xp, 'D1')));
+        self::assertTrue($wraps('E1'));
+
+        self::assertSame(["line one\nline two", 'single line', "bold\nwrapped", 'bold only', "Çok satırlı\nmetin"], $this->readBack($file)['S'][0]);
+    }
+
     public function testIterableKeysAreIgnored(): void
     {
         [, $xp] = $this->writeRow(['x' => 1, 5 => 2, 'y' => 3]);

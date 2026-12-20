@@ -131,6 +131,34 @@ final class LifecycleTest extends TestCase
         self::assertSame([['new']], $this->readBack($this->out())['S']);
     }
 
+    public function testSavedFileHasTheUsualPermissions(): void
+    {
+        if (PHP_OS_FAMILY === 'Windows') {
+            self::markTestSkipped('POSIX file permissions do not apply on Windows.');
+        }
+
+        $old = umask(0022);
+
+        try {
+            $book = $this->book();
+            $book->addSheet('S')->row(['a']);
+            $this->save($book);
+
+            // Not tempnam's 0600: a web server running as another user must
+            // be able to read the file.
+            self::assertSame(0644, fileperms($this->out()) & 0777);
+
+            umask(0002);
+            $book = $this->book();
+            $book->addSheet('S')->row(['b']);
+            $this->save($book);   // replaces the existing file
+
+            self::assertSame(0664, fileperms($this->out()) & 0777);
+        } finally {
+            umask($old);
+        }
+    }
+
     public function testCreatesMissingDirectories(): void
     {
         $book = $this->book();

@@ -16,11 +16,14 @@ final class StyleRegistry
 {
     private const FIRST_CUSTOM_FORMAT = 164;
 
-    /** @var array<string, int> `Style::$key` → `cellXfs` index */
+    /** @var array<string, int> `Style::$key` (+ `|w` when wrapped) → `cellXfs` index */
     private array $ids = [];
 
     /** @var list<Style> */
     private array $styles = [];
+
+    /** @var list<bool> per `cellXfs` index: whether text wraps */
+    private array $wraps = [];
 
     /** @var array<string, int> format code → `numFmtId` */
     private array $formats = [];
@@ -30,9 +33,12 @@ final class StyleRegistry
         $this->id(Style::default());
     }
 
-    public function id(Style $style): int
+    /**
+     * @param bool $wrap wrap text onto several lines (set for text with line breaks)
+     */
+    public function id(Style $style, bool $wrap = false): int
     {
-        return $this->ids[$style->key] ?? $this->register($style);
+        return $this->ids[$wrap ? $style->key . '|w' : $style->key] ?? $this->register($style, $wrap);
     }
 
     public function style(int $id): Style
@@ -55,14 +61,14 @@ final class StyleRegistry
 
         $xfs = '';
 
-        foreach ($this->styles as $style) {
+        foreach ($this->styles as $i => $style) {
             $code   = $style->formatCode();
             $numFmt = $style->builtinFormat ?? ($code === null ? 0 : $this->formats[$code]);
 
             $xfs .= '<xf numFmtId="' . $numFmt . '" fontId="' . ($style->bold ? 1 : 0) . '" fillId="0" borderId="0" xfId="0"'
                 . ($numFmt !== 0 ? ' applyNumberFormat="1"' : '')
                 . ($style->bold ? ' applyFont="1"' : '')
-                . '/>';
+                . ($this->wraps[$i] ? ' applyAlignment="1"><alignment wrapText="1"/></xf>' : '/>');
         }
 
         return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
@@ -80,7 +86,7 @@ final class StyleRegistry
             . '</styleSheet>';
     }
 
-    private function register(Style $style): int
+    private function register(Style $style, bool $wrap): int
     {
         $code = $style->formatCode();
 
@@ -89,7 +95,8 @@ final class StyleRegistry
         }
 
         $this->styles[] = $style;
+        $this->wraps[]  = $wrap;
 
-        return $this->ids[$style->key] = count($this->styles) - 1;
+        return $this->ids[$wrap ? $style->key . '|w' : $style->key] = count($this->styles) - 1;
     }
 }

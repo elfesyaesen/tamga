@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Tamga\Tests;
 
+use ArrayAccess;
+use ArrayObject;
 use DateTimeImmutable;
 use DateTimeInterface;
 use Generator;
@@ -122,6 +124,56 @@ final class ExportTest extends TestCase
         $this->expectExceptionMessage('Price');
 
         Export::of([['name' => 'x']])->column('Price', 'price')->writeTo($this->book()->addSheet('S'));
+    }
+
+    public function testArrayAccessRows(): void
+    {
+        $custom = new class implements ArrayAccess {
+            /** @var array<string, mixed> */
+            private array $data = ['code' => 'ABC', 'price' => 5.5];
+
+            public function offsetExists(mixed $offset): bool
+            {
+                return is_string($offset) && array_key_exists($offset, $this->data);
+            }
+
+            public function offsetGet(mixed $offset): mixed
+            {
+                return is_string($offset) ? ($this->data[$offset] ?? null) : null;
+            }
+
+            public function offsetSet(mixed $offset, mixed $value): void
+            {
+            }
+
+            public function offsetUnset(mixed $offset): void
+            {
+            }
+        };
+
+        $book  = $this->book();
+        $sheet = $book->addSheet('S');
+
+        Export::of([new ArrayObject(['code' => 'XYZ', 'price' => null]), $custom])
+            ->column('Fund', 'code')
+            ->column('Price', 'price', Style::number(2))
+            ->writeTo($sheet);
+
+        $file = $this->save($book);
+        $xp   = $this->sheetXml($file);
+
+        self::assertSame('XYZ', $this->mustCell($xp, 'A2')->textContent);
+        self::assertNull($this->cell($xp, 'B2'), 'a null offset is an empty cell, not a missing key');
+        self::assertSame('ABC', $this->mustCell($xp, 'A3')->textContent);
+        self::assertSame('5.5', $this->mustCell($xp, 'B3')->textContent);
+    }
+
+    public function testMissingArrayAccessKeyNamesColumn(): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('Row has no key or property "price" (column "Price")');
+
+        Export::of([new ArrayObject(['name' => 'x'])])->column('Price', 'price')->writeTo($this->book()->addSheet('S'));
     }
 
     public function testUnsupportedValueWithStyleGivesClearError(): void

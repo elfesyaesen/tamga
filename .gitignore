@@ -1,6 +1,4 @@
-.git
-.vscode
+.vscode/
 /vendor/
 /var/
 /composer.lock
-claude.md
