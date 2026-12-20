@@ -1,0 +1,675 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Tamga;
+
+use BackedEnum;
+use DateTimeInterface;
+use InvalidArgumentException;
+use LogicException;
+use OverflowException;
+use RuntimeException;
+use Stringable;
+
+/**
+ * A worksheet — streams its rows to a temporary file.
+ *
+ * Only column widths are kept in memory. `<cols>` / `<sheetViews>` must come
+ * BEFORE `<sheetData>`, so when the workbook is saved the header is built
+ * first and the row data is then streamed from the temporary file into the
+ * (compressing) ZIP output — the sheet XML never exists as a separate file.
+ *
+ * ── CELL VALUES ─────────────────────────────────────────────────────────
+ *
+ *   string             inline text (`inlineStr`); never a formula, even if it
+ *                      starts with `=`; truncated to 32,767 characters
+ *   int                number; TEXT when longer than 15 digits, because Excel
+ *                      would round it
+ *   float              number; NaN/INF become an empty cell
+ *   bool               boolean (`t="b"`) — TRUE / FALSE
+ *   DateTimeInterface  Excel serial number + date format (without a style:
+ *                      regional short date, plus time when there is one);
+ *                      the wall-clock time is written, time zones are not
+ *                      converted; before 1900-03-01 / after 9999 it is text
+ *   BackedEnum         `->value`
+ *   Stringable         `(string)` as text
+ *   null, ''           empty cell
+ *   Cell               value + its own style
+ *   anything else      InvalidArgumentException
+ */
+final class XlsxSheet
+{
+    public const MAX_ROWS          = 1_048_576;
+    public const MAX_COLUMNS       = 16_384;
+    public const MAX_CELL_TEXT     = 32_767;
+    public const MAX_COLUMN_WIDTH  = 255;
+    public const MAX_EXACT_INTEGER = 999_999_999_999_999;
+
+    private const AUTO_MIN_WIDTH = 6;
+    private const AUTO_MAX_WIDTH = 60;
+    private const AUTO_PADDING   = 2;
+    private const BOOL_WIDTH     = 6;
+
+    /** Rows are collected in memory up to this size, then written in one go. */
+    private const BUFFER_SIZE = 65_536;
+
+    private const READ_CHUNK = 1_048_576;
+
+    private const SECONDS_PER_DAY = 86_400;
+
+    /** Excel serial number of 1970-01-01. */
+    private const UNIX_EPOCH_SERIAL = 25_569;
+
+    /** 1900-03-01: the first day unaffected by Excel's 1900 leap-year bug. */
+    private const MIN_DATE_SERIAL = 61;
+
+    /** 9999-12-31 */
+    private const MAX_DATE_SERIAL = 2_958_465;
+
+    private const HEADER = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        . '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">';
+
+    /** @var resource|null */
+    private $body;
+
+    private readonly string $bodyPath;
+
+    private string $header = '';
+
+    private string $footer = '';
+
+    private string $buffer = '';
+
+    private int $rowCount = 0;
+
+    private int $lastColumn = -1;
+
+    /** @var array<int, int> column → widest content so far (characters) */
+    private array $widths = [];
+
+    /**
+     * Formatted numbers are measured once, when the sheet is finished: per
+     * column and style only the largest magnitude is kept.
+     *
+     * @var array<int, array<int, array<int, float>>> column → style id → [0 => largest positive, 1 => largest negative magnitude]
+     */
+    private array $numbers = [];
+
+    /** @var array<int, float> column → explicit width */
+    private array $fixedWidths = [];
+
+    /** @var array<int, string> */
+    private array $letters = [];
+
+    private readonly Style $defaultStyle;
+
+    /** @var array<string, Style> automatic date styles, by "date|bold" */
+    private array $dateStyles = [];
+
+    private int $freezeRows = 0;
+
+    private int $freezeColumns = 0;
+
+    private ?int $filterRow = null;
+
+    private ?string $filterRange = null;
+
+    private bool $finished = false;
+
+    /**
+     * @internal Use `XlsxWriter::addSheet()`.
+     */
+    public function __construct(
+        private readonly StyleRegistry $styles,
+        public readonly string $name,
+        string $tempDir,
+    ) {
+        $path   = @tempnam($tempDir, 'xlsx');
+        $handle = $path === false ? false : fopen($path, 'wb');
+
+        if ($path === false || $handle === false) {
+            throw new RuntimeException('Cannot open a temporary file in ' . $tempDir);
+        }
+
+        $this->bodyPath     = $path;
+        $this->body         = $handle;
+        $this->defaultStyle = Style::default();
+    }
+
+    public function __destruct()
+    {
+        $this->cleanup();
+    }
+
+    /**
+     * Writes one row. A row is all or nothing: when a cell is invalid or a
+     * limit is hit, nothing is written, the row number does not advance and
+     * column widths are unaffected.
+     *
+     * @param iterable<mixed>                  $cells keys are ignored; cells go to A, B, C … in order
+     * @param Style|array<int, Style|null>|null $style one style for the row, or styles by column index (from 0)
+     */
+    public function row(iterable $cells, Style|array|null $style = null): self
+    {
+        $this->assertOpen();
+
+        if ($this->rowCount >= self::MAX_ROWS) {
+            throw new OverflowException('Row limit reached: ' . self::MAX_ROWS);
+        }
+
+        $r            = $this->rowCount + 1;
+        $rowStyle     = $style instanceof Style ? $style : $this->defaultStyle;
+        $columnStyles = is_array($style) ? $style : [];
+        $xml          = '';
+        $last         = -1;
+        $c            = -1;
+        $widths       = [];
+        $numbers      = [];
+
+        // Shortest round-trip float output needs `serialize_precision = -1`;
+        // the 17 found in old php.ini files turns 0.1 into 0.10000000000000001.
+        $precision = ini_get('serialize_precision');
+        $swap      = $precision !== false && $precision !== '-1';
+
+        if ($swap) {
+            ini_set('serialize_precision', '-1');
+        }
+
+        try {
+            foreach ($cells as $value) {
+                if (++$c >= self::MAX_COLUMNS) {
+                    throw new OverflowException('Column limit reached: ' . self::MAX_COLUMNS);
+                }
+
+                $cellStyle = $columnStyles[$c] ?? $rowStyle;
+
+                if ($value instanceof Cell) {
+                    $cellStyle = $value->style ?? $cellStyle;
+                    $value     = $value->value;
+                }
+
+                if ($value === null || $value === '') {
+                    continue;
+                }
+
+                $piece = $this->cell(($this->letters[$c] ??= XlsxWriter::columnLetter($c)) . $r, $c, $value, $cellStyle, $widths, $numbers);
+
+                if ($piece !== '') {
+                    $xml  .= $piece;
+                    $last  = $c;
+                }
+            }
+        } finally {
+            if ($swap) {
+                ini_set('serialize_precision', (string) $precision);
+            }
+        }
+
+        $this->rowCount = $r;
+
+        if ($xml === '') {
+            return $this;
+        }
+
+        $this->buffer .= '<row r="' . $r . '">' . $xml . '</row>';
+
+        if (strlen($this->buffer) >= self::BUFFER_SIZE) {
+            $this->flush();
+        }
+
+        foreach ($widths as $col => $width) {
+            $this->widths[$col] = $width;
+        }
+
+        foreach ($numbers as $col => $byStyle) {
+            foreach ($byStyle as $id => $slots) {
+                foreach ($slots as $slot => $magnitude) {
+                    if ($magnitude > ($this->numbers[$col][$id][$slot] ?? -1.0)) {
+                        $this->numbers[$col][$id][$slot] = $magnitude;
+                    }
+                }
+            }
+        }
+
+        if ($last > $this->lastColumn) {
+            $this->lastColumn = $last;
+        }
+
+        return $this;
+    }
+
+    /**
+     * @param iterable<iterable<mixed>>         $rows
+     * @param Style|array<int, Style|null>|null $style
+     */
+    public function rows(iterable $rows, Style|array|null $style = null): self
+    {
+        foreach ($rows as $row) {
+            $this->row($row, $style);
+        }
+
+        return $this;
+    }
+
+    /** An empty row. */
+    public function blank(): self
+    {
+        return $this->row([]);
+    }
+
+    /**
+     * Applies column widths EXACTLY as given (characters, 0 < w ≤ 255).
+     *
+     * @param array<int, int|float> $widths column (from 0) → width
+     */
+    public function columnWidths(array $widths): self
+    {
+        $this->assertOpen();
+
+        foreach ($widths as $column => $width) {
+            if ($column < 0 || $column >= self::MAX_COLUMNS) {
+                throw new InvalidArgumentException('Invalid column: ' . $column);
+            }
+
+            if ($width <= 0 || $width > self::MAX_COLUMN_WIDTH) {
+                throw new InvalidArgumentException(sprintf('Column width must be greater than 0 and at most %d: %s', self::MAX_COLUMN_WIDTH, $width));
+            }
+
+            $this->fixedWidths[$column] = (float) $width;
+        }
+
+        return $this;
+    }
+
+    /** Freezes the first `$rows` rows and `$columns` columns; `freeze(0)` unfreezes. */
+    public function freeze(int $rows, int $columns = 0): self
+    {
+        $this->assertOpen();
+
+        if ($rows < 0 || $rows >= self::MAX_ROWS || $columns < 0 || $columns >= self::MAX_COLUMNS) {
+            throw new InvalidArgumentException('Invalid freeze range.');
+        }
+
+        $this->freezeRows    = $rows;
+        $this->freezeColumns = $columns;
+
+        return $this;
+    }
+
+    /** Adds an auto filter whose header is row `$headerRow` (from 1), down to the last row. */
+    public function autoFilter(int $headerRow = 1): self
+    {
+        $this->assertOpen();
+
+        if ($headerRow < 1 || $headerRow > self::MAX_ROWS) {
+            throw new InvalidArgumentException('Invalid header row: ' . $headerRow);
+        }
+
+        $this->filterRow = $headerRow;
+
+        return $this;
+    }
+
+    public function rowCount(): int
+    {
+        return $this->rowCount;
+    }
+
+    /** The auto filter range (`A1:D10`) once finished, otherwise `null`. */
+    public function autoFilterRange(): ?string
+    {
+        return $this->filterRange;
+    }
+
+    /**
+     * Stops accepting rows and prepares the sheet XML around the row data.
+     *
+     * @internal Called by `XlsxWriter`.
+     */
+    public function close(): void
+    {
+        $this->assertOpen();
+        $this->flush();
+
+        $body = $this->body;
+        $this->finished = true;
+        $this->body     = null;
+
+        if (is_resource($body)) {
+            fclose($body);
+        }
+
+        $lastColumn = XlsxWriter::columnLetter(max(0, $this->lastColumn));
+        $hasData    = $this->lastColumn >= 0;
+
+        if ($hasData && $this->filterRow !== null && $this->rowCount >= $this->filterRow) {
+            $this->filterRange = 'A' . $this->filterRow . ':' . $lastColumn . $this->rowCount;
+        }
+
+        $this->header = self::HEADER
+            . '<dimension ref="' . ($hasData ? 'A1:' . $lastColumn . $this->rowCount : 'A1') . '"/>'
+            . $this->sheetViews()
+            . $this->cols()
+            . '<sheetData>';
+
+        $this->footer = '</sheetData>'
+            . ($this->filterRange === null ? '' : '<autoFilter ref="' . $this->filterRange . '"/>')
+            . '</worksheet>';
+    }
+
+    /**
+     * Streams the sheet XML (header + row data + footer) into `$zip` as `$name`.
+     *
+     * @internal Called by `XlsxWriter` after `close()`.
+     */
+    public function streamTo(ZipOutput $zip, string $name): void
+    {
+        if (!$this->finished || $this->header === '') {
+            throw new LogicException('The sheet must be closed before it is streamed: ' . $this->name);
+        }
+
+        if ($zip->stores()) {
+            // A stored entry needs its CRC and size before its data.
+            $hash = hash_init('crc32b');
+            hash_update($hash, $this->header);
+            hash_update_file($hash, $this->bodyPath);
+            hash_update($hash, $this->footer);
+
+            $zip->begin($name, ZipOutput::crc(hash_final($hash, true)), strlen($this->header) + (int) filesize($this->bodyPath) + strlen($this->footer));
+        } else {
+            $zip->begin($name);
+        }
+
+        $zip->write($this->header);
+
+        $in = fopen($this->bodyPath, 'rb');
+
+        if ($in === false) {
+            throw new RuntimeException('Cannot read the rows of sheet: ' . $this->name);
+        }
+
+        try {
+            while (!feof($in)) {
+                $chunk = fread($in, self::READ_CHUNK);
+
+                if ($chunk === false) {
+                    throw new RuntimeException('Cannot read the rows of sheet: ' . $this->name);
+                }
+
+                $zip->write($chunk);
+            }
+        } finally {
+            fclose($in);
+        }
+
+        $zip->write($this->footer);
+        $zip->end();
+    }
+
+    /**
+     * Deletes the temporary files; safe to call more than once.
+     *
+     * @internal
+     */
+    public function cleanup(): void
+    {
+        if (is_resource($this->body)) {
+            fclose($this->body);
+        }
+
+        $this->body     = null;
+        $this->buffer   = '';
+        $this->finished = true;
+
+        if (is_file($this->bodyPath)) {
+            @unlink($this->bodyPath);
+        }
+    }
+
+    private function assertOpen(): void
+    {
+        if ($this->finished || !is_resource($this->body)) {
+            throw new LogicException('The sheet is closed (the workbook was saved) and cannot be changed: ' . $this->name);
+        }
+    }
+
+    private function flush(): void
+    {
+        if ($this->buffer === '') {
+            return;
+        }
+
+        if (!is_resource($this->body) || fwrite($this->body, $this->buffer) === false) {
+            throw new RuntimeException('Cannot write rows of sheet: ' . $this->name);
+        }
+
+        $this->buffer = '';
+    }
+
+    /**
+     * @param array<int, int>                         $widths  this row's new column widths
+     * @param array<int, array<int, array<int, float>>> $numbers this row's new number magnitudes
+     */
+    private function cell(string $ref, int $c, mixed $value, Style $style, array &$widths, array &$numbers): string
+    {
+        if (is_string($value)) {
+            return $this->text($ref, $c, $value, $style, $widths);
+        }
+
+        if (is_int($value)) {
+            if ($value > self::MAX_EXACT_INTEGER || $value < -self::MAX_EXACT_INTEGER) {
+                return $this->text($ref, $c, (string) $value, $style, $widths);
+            }
+
+            return $this->number($ref, $c, $value, (string) $value, $style, $widths, $numbers);
+        }
+
+        if (is_float($value)) {
+            if (!is_finite($value)) {
+                return '';
+            }
+
+            return $this->number($ref, $c, $value, json_encode($value, JSON_THROW_ON_ERROR), $style, $widths, $numbers);
+        }
+
+        if (is_bool($value)) {
+            if (self::BOOL_WIDTH > ($widths[$c] ?? $this->widths[$c] ?? 0)) {
+                $widths[$c] = self::BOOL_WIDTH;
+            }
+
+            return '<c r="' . $ref . '"' . $this->styleAttr($style) . ' t="b"><v>' . ($value ? '1' : '0') . '</v></c>';
+        }
+
+        if ($value instanceof DateTimeInterface) {
+            return $this->date($ref, $c, $value, $style, $widths);
+        }
+
+        if ($value instanceof BackedEnum) {
+            return $this->cell($ref, $c, $value->value, $style, $widths, $numbers);
+        }
+
+        if ($value instanceof Stringable) {
+            return $this->text($ref, $c, (string) $value, $style, $widths);
+        }
+
+        throw new InvalidArgumentException(sprintf('Unsupported cell value at %s: %s', $ref, get_debug_type($value)));
+    }
+
+    /**
+     * @param array<int, int> $widths
+     */
+    private function text(string $ref, int $c, string $value, Style $style, array &$widths): string
+    {
+        if ($value === '') {
+            return '';
+        }
+
+        if (strlen($value) <= self::MAX_CELL_TEXT && preg_match('/[^\x20-\x7E]/', $value) === 0) {
+            // Printable ASCII: nothing to clean, one line, one byte per character.
+            $width = strlen($value);
+        } else {
+            if (!Text::isClean($value)) {
+                $value = Text::clean($value);
+            }
+
+            if (str_contains($value, "\r")) {
+                $value = str_replace(["\r\n", "\r"], "\n", $value);
+            }
+
+            $value = Text::truncate($value, self::MAX_CELL_TEXT);
+
+            if ($value === '') {
+                return '';
+            }
+
+            if (str_contains($value, "\n")) {
+                $width = 0;
+
+                foreach (explode("\n", $value) as $line) {
+                    $width = max($width, mb_strlen($line, 'UTF-8'));
+                }
+            } else {
+                $width = mb_strlen($value, 'UTF-8');
+            }
+        }
+
+        if ($width > ($widths[$c] ?? $this->widths[$c] ?? 0)) {
+            $widths[$c] = $width;
+        }
+
+        return '<c r="' . $ref . '"' . $this->styleAttr($style) . ' t="inlineStr"><is><t xml:space="preserve">'
+            . htmlspecialchars($value, ENT_XML1 | ENT_NOQUOTES, 'UTF-8')
+            . '</t></is></c>';
+    }
+
+    /**
+     * @param array<int, int>                         $widths
+     * @param array<int, array<int, array<int, float>>> $numbers
+     */
+    private function number(string $ref, int $c, int|float $value, string $text, Style $style, array &$widths, array &$numbers): string
+    {
+        $id = $this->styles->id($style);
+
+        if ($style->kind === FormatKind::General) {
+            $width = strlen($text);
+
+            if ($width > ($widths[$c] ?? $this->widths[$c] ?? 0)) {
+                $widths[$c] = $width;
+            }
+        } else {
+            $slot      = $value < 0 ? 1 : 0;
+            $magnitude = abs((float) $value);
+
+            if ($magnitude > ($numbers[$c][$id][$slot] ?? $this->numbers[$c][$id][$slot] ?? -1.0)) {
+                $numbers[$c][$id][$slot] = $magnitude;
+            }
+        }
+
+        return '<c r="' . $ref . '"' . ($id === 0 ? '' : ' s="' . $id . '"') . '><v>' . $text . '</v></c>';
+    }
+
+    /**
+     * @param array<int, int> $widths
+     */
+    private function date(string $ref, int $c, DateTimeInterface $value, Style $style, array &$widths): string
+    {
+        // Wall-clock time: 14:30 in Europe/Istanbul is 14:30 in Excel too.
+        $wall    = $value->getTimestamp() + $value->getOffset();
+        $micro   = (int) $value->format('u');
+        $hasTime = $micro !== 0 || $wall % self::SECONDS_PER_DAY !== 0;
+        $serial  = ($wall + $micro / 1_000_000) / self::SECONDS_PER_DAY + self::UNIX_EPOCH_SERIAL;
+
+        if ($serial < self::MIN_DATE_SERIAL || $serial >= self::MAX_DATE_SERIAL + 1) {
+            return $this->text($ref, $c, $value->format($hasTime ? 'Y-m-d H:i:s' : 'Y-m-d'), $style, $widths);
+        }
+
+        if (!$style->isDate()) {
+            $key   = ($hasTime ? 't' : 'd') . ($style->bold ? 'b' : '');
+            $style = $this->dateStyles[$key] ??= ($hasTime ? Style::dateTime() : Style::date())->withBold($style->bold);
+        }
+
+        $text = $hasTime
+            ? json_encode(round($serial, 10), JSON_THROW_ON_ERROR)
+            : (string) (intdiv($wall, self::SECONDS_PER_DAY) + self::UNIX_EPOCH_SERIAL);
+
+        $width = $style->displayWidth(0);
+
+        if ($width > ($widths[$c] ?? $this->widths[$c] ?? 0)) {
+            $widths[$c] = $width;
+        }
+
+        return '<c r="' . $ref . '"' . $this->styleAttr($style) . '><v>' . $text . '</v></c>';
+    }
+
+    private function styleAttr(Style $style): string
+    {
+        $id = $this->styles->id($style);
+
+        return $id === 0 ? '' : ' s="' . $id . '"';
+    }
+
+    private function sheetViews(): string
+    {
+        if ($this->freezeRows === 0 && $this->freezeColumns === 0) {
+            return '<sheetViews><sheetView workbookViewId="0"/></sheetViews>';
+        }
+
+        $pane = match (true) {
+            $this->freezeRows > 0 && $this->freezeColumns > 0 => 'bottomRight',
+            $this->freezeRows > 0                             => 'bottomLeft',
+            default                                           => 'topRight',
+        };
+
+        return '<sheetViews><sheetView workbookViewId="0"><pane'
+            . ($this->freezeColumns > 0 ? ' xSplit="' . $this->freezeColumns . '"' : '')
+            . ($this->freezeRows > 0 ? ' ySplit="' . $this->freezeRows . '"' : '')
+            . ' topLeftCell="' . XlsxWriter::columnLetter($this->freezeColumns) . ($this->freezeRows + 1) . '"'
+            . ' activePane="' . $pane . '" state="frozen"/>'
+            . '<selection pane="' . $pane . '"/>'
+            . '</sheetView></sheetViews>';
+    }
+
+    private function cols(): string
+    {
+        $content = $this->widths;
+
+        foreach ($this->numbers as $c => $byStyle) {
+            foreach ($byStyle as $id => $slots) {
+                $style = $this->styles->style($id);
+
+                foreach ($slots as $slot => $magnitude) {
+                    $width = $style->displayWidth($slot === 1 ? -$magnitude : $magnitude);
+
+                    if ($width > ($content[$c] ?? 0)) {
+                        $content[$c] = $width;
+                    }
+                }
+            }
+        }
+
+        $widths = [];
+
+        foreach ($content as $c => $w) {
+            $widths[$c] = (float) max(self::AUTO_MIN_WIDTH, min(self::AUTO_MAX_WIDTH, $w + self::AUTO_PADDING));
+        }
+
+        foreach ($this->fixedWidths as $c => $w) {
+            $widths[$c] = $w;
+        }
+
+        if ($widths === []) {
+            return '';
+        }
+
+        ksort($widths);
+
+        $cols = '';
+
+        foreach ($widths as $c => $w) {
+            $cols .= '<col min="' . ($c + 1) . '" max="' . ($c + 1) . '" width="' . round($w, 2) . '" customWidth="1"/>';
+        }
+
+        return '<cols>' . $cols . '</cols>';
+    }
+}

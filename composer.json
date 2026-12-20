@@ -1,0 +1,56 @@
+{
+    "name": "tamga/excel",
+    "description": "Fast, streaming, dependency-free XLSX writer for PHP with a typed, schema-first export API.",
+    "type": "library",
+    "license": "MIT",
+    "homepage": "https://github.com/elfesyaesen/tamga",
+    "support": {
+        "issues": "https://github.com/elfesyaesen/tamga/issues",
+        "source": "https://github.com/elfesyaesen/tamga"
+    },
+    "keywords": [
+        "xlsx",
+        "excel",
+        "spreadsheet",
+        "export",
+        "writer",
+        "streaming",
+        "ooxml",
+        "office-open-xml",
+        "report"
+    ],
+    "require": {
+        "php": "^8.3",
+        "ext-json": "*",
+        "ext-mbstring": "*",
+        "ext-zlib": "*"
+    },
+    "require-dev": {
+        "ext-dom": "*",
+        "ext-zip": "*",
+        "openspout/openspout": "^4.33 || ^5.16",
+        "phpstan/phpstan": "^2.4",
+        "phpunit/phpunit": "^12.5 || ^13.5"
+    },
+    "autoload": {
+        "psr-4": {
+            "Tamga\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "Tamga\\Tests\\": "tests/"
+        }
+    },
+    "scripts": {
+        "test": "phpunit",
+        "analyse": "phpstan analyse --memory-limit=512M",
+        "check": [
+            "@analyse",
+            "@test"
+        ]
+    },
+    "config": {
+        "sort-packages": true
+    }
+}

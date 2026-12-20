@@ -1,0 +1,134 @@
+# Tamga
+
+**PHP için hızlı, akışlı ve bağımlılıksız XLSX yazıcısı.**
+
+Tamga, herhangi bir iterable'ı (dizi, generator, veritabanı imleci) düzgün bir Excel çalışma kitabına dönüştürür. Satırlar yazıldıkça diske akar; bu yüzden yüz satır da yazsanız bir milyon satır da, bellek kullanımı sabit kalır.
+
+> *Tamga*: Eski Türk boylarının kendilerine ait olana vurduğu mühür.
+
+[English](README.md)
+
+## Özellikler
+
+- **Hızlı.** 100.000 satır × 10 sütun 2 saniyenin altında yazılır. Ölçümlerimizde bu, yaygın PHP tablo kütüphanelerinden 2–10 kat daha hızlı.
+- **Sabit bellek.** 10.000 satırda da 1.000.000 satırda da en fazla yaklaşık 6 MB bellek kullanır.
+- **Gerçek tipler.** Sayılar, tarihler ve mantıksal değerler Excel'de gerçek değer olarak yazılır; doğru sıralanır, süzülür ve toplanır.
+- **Varsayılan olarak güvenli.** Metin asla formül olarak çalışmaz, uzun kimlik numaraları yuvarlanmaz; Tamga'nın yazamayacağı bir değer yanlış yazılmak yerine hata fırlatır.
+- **Şema odaklı dışa aktarma.** Her sütunun başlığı, değeri, biçimi ve genişliği bir kez tanımlanır; tipleri PHPStan denetler.
+- **Bağımlılık yok.** Yalnızca PHP'nin yerleşik `zlib`, `mbstring` ve `json` eklentileri gerekir.
+
+## Kurulum
+
+```bash
+composer require tamga/excel
+```
+
+PHP 8.3 veya üstü gerekir.
+
+## Kullanım
+
+### Satır yazmak
+
+```php
+use Tamga\Cell;
+use Tamga\Style;
+use Tamga\XlsxWriter;
+
+$book  = new XlsxWriter();
+$sheet = $book->addSheet('Products');
+
+$sheet->row(['Product', 'Price', 'Discount', 'In stock'], Style::bold())
+      ->row(['Keyboard', new Cell(49.9, Style::number(2)), new Cell(0.15, Style::percent()), true])
+      ->row(['Monitor', new Cell(219.0, Style::number(2)), new Cell(0.05, Style::percent()), false])
+      ->freeze(1)
+      ->autoFilter();
+
+$book->save('products.xlsx');
+```
+
+### Şema ile dışa aktarmak
+
+Sütunları bir kez tanımlayın, ardından herhangi bir iterable verin. Sütunun değeri bir dizi anahtarı, bir nesne özelliği ya da bir closure olabilir.
+
+```php
+use Tamga\Export;
+use Tamga\Style;
+use Tamga\XlsxWriter;
+
+$book = new XlsxWriter();
+
+Export::of($orders)
+    ->column('Order', 'id')
+    ->column('Date', fn (array $o) => new DateTimeImmutable($o['created_at']), Style::date())
+    ->column('Customer', 'customer', width: 30)
+    ->column('Total', 'total', Style::number(2))
+    ->freezeHeader()
+    ->autoFilter()
+    ->writeTo($book->addSheet('Orders'));
+
+$book->save('orders.xlsx');
+```
+
+### MariaDB / MySQL'den akıtmak
+
+Tamponsuz (unbuffered) sorgu kullanın: satırlar bellekte tutulmadan doğrudan veritabanından dosyaya gider.
+
+```php
+$stmt = $pdo->prepare(
+    'SELECT id, created_at, customer, total FROM orders ORDER BY id',
+    [Pdo\Mysql::ATTR_USE_BUFFERED_QUERY => false],   // PHP 8.3: PDO::MYSQL_ATTR_USE_BUFFERED_QUERY
+);
+$stmt->setFetchMode(PDO::FETCH_ASSOC);
+$stmt->execute();
+
+Export::of($stmt)
+    ->column('Order', 'id')
+    ->column('Date', fn (array $o) => new DateTimeImmutable($o['created_at']), Style::date())
+    ->column('Customer', 'customer')
+    ->column('Total', fn (array $o) => (float) $o['total'], Style::number(2))
+    ->writeTo($book->addSheet('Orders'));
+```
+
+`pdo_mysql`, `DECIMAL` ve `DATE` sütunlarını metin olarak döndürür. Bunları yukarıdaki gibi çevirin; aksi halde Excel onları metin olarak görür.
+
+### İndirme olarak sunmak
+
+```php
+header('Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+header('Content-Disposition: attachment; filename="orders.xlsx"');
+
+$book->writeTo(fopen('php://output', 'wb'));
+```
+
+`writeTo()` çalışma kitabını geçici arşiv oluşturmadan doğrudan yanıtın içine sıkıştırır. Başlıkları göndermeden önce tüm sayfaları doldurun; böylece başarısız bir sorgu bozuk bir indirme yerine hata sayfası üretir.
+
+## Stiller
+
+| Stil | Görünümü |
+|---|---|
+| `Style::bold()` | **Toplam** |
+| `Style::number(2)` | 1.234,50 |
+| `Style::percent(1)` | %7,2 |
+| `Style::date()` | Okuyanın bölge ayarına göre 15.01.2026 ya da 1/15/2026 |
+| `Style::dateTime()` | 15.01.2026 14:30 |
+| `Style::date('yyyy-mm-dd')` | 2026-01-15 |
+
+Ondalık ve binlik ayırıcılar dosyaya yazılmaz; Excel bunları okuyanın bölge ayarına göre gösterir. Stiller değiştirilemez (immutable) ve birleştirilebilir: `Style::number(2)->withBold()`. Bir stil tüm satıra, sıra numarasıyla sütunlara (`[2 => Style::number(2)]`) ya da tek bir `Cell`'e uygulanabilir.
+
+## Bilmekte fayda var
+
+- Bir çalışma kitabı tek kullanımlıktır. `save()` ya da `writeTo()` çağrıldıktan sonra kapanır; yeni yazma denemeleri `LogicException` fırlatır.
+- `save()` önce geçici bir dosyaya yazar, sonra onu hedefe taşır. Başarısız bir dışa aktarma yarım dosya bırakmaz.
+- Sayfa adları Excel kurallarına uyarlanır (en fazla 31 karakter, `[ ] : * ? / \` yok) ve tekilleştirilir.
+- Tarihler saat dilimi çevrilmeden, duvar saati olarak yazılır.
+- 15 haneden uzun tamsayılar hiçbir hane kaybolmasın diye metin olarak yazılır.
+- Sütun genişlikleri otomatik hesaplanır; `columnWidths()` ya da sütunun `width:` parametresiyle elle verilebilir.
+- Kapsam dışı: formüller, renkler, kenarlıklar, birleştirilmiş hücreler, grafikler ve dosya okuma. Bunlar için [PhpSpreadsheet](https://github.com/PHPOffice/PhpSpreadsheet)'e bakın.
+
+## Katkıda bulunmak
+
+Hata bildirimleri, fikirler ve pull request'ler memnuniyetle karşılanır. Başlamak için [CONTRIBUTING.md](CONTRIBUTING.md) dosyasına bakın.
+
+## Lisans
+
+Tamga, [MIT lisansı](LICENSE) ile lisanslanmış açık kaynaklı bir yazılımdır.

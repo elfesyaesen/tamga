@@ -1,0 +1,71 @@
+# Contributing to Tamga
+
+Thank you for considering a contribution. Bug reports, documentation fixes and pull requests are all welcome.
+
+## Reporting a bug
+
+Please open an issue and include:
+
+- your PHP version (`php -v`) and operating system;
+- the Tamga version (`composer show tamga/excel`);
+- a short script that reproduces the problem;
+- what you expected and what happened instead. If a file does not open correctly, name the application and its version (for example, Excel 365 or LibreOffice 24.8).
+
+## Reporting a security issue
+
+Please do not open a public issue. Use GitHub's private vulnerability reporting ("Report a vulnerability" on the repository's Security tab).
+
+## Proposing a feature
+
+Tamga deliberately stays small: it writes data quickly and correctly. Formulas, colours, borders, charts and reading files are out of scope. If you are unsure whether an idea fits, open an issue to discuss it before writing code.
+
+## Development setup
+
+You need PHP 8.3 or later with the `zlib`, `mbstring`, `json`, `dom` and `zip` extensions, and Composer.
+
+```bash
+git clone <your fork>
+cd tamga
+composer install
+composer check        # static analysis + tests
+```
+
+| Command | What it does |
+|---|---|
+| `composer test` | Runs the PHPUnit test suite |
+| `composer analyse` | Runs PHPStan at level `max` for PHP 8.3–8.5 |
+| `composer check` | Runs both; this is what CI runs |
+
+One test opens a generated file in LibreOffice. It is skipped when `soffice` is not installed; CI runs it.
+
+## Project layout
+
+| Path | Contents |
+|---|---|
+| `src/XlsxWriter.php` | The workbook: sheets, saving, streaming output |
+| `src/XlsxSheet.php` | Rows, cell types, widths, freeze panes, filters |
+| `src/Export.php`, `src/Column.php` | The schema-first export API |
+| `src/Style.php` | Immutable cell styles |
+| `src/ZipOutput.php`, `src/XlsxPackage.php`, `src/StyleRegistry.php` | Internal: ZIP writer and XLSX package parts |
+| `tests/` | PHPUnit tests; generated files are read back with an independent reader |
+
+Classes marked `@internal` are not part of the public API and may change in any release.
+
+## Pull requests
+
+1. Fork the repository and create a branch from `main`.
+2. Add or update tests for your change. A bug fix should come with a test that fails without it.
+3. Run `composer check` and make sure it passes.
+4. Keep each pull request focused on one change, and explain why it is needed.
+
+## Coding guidelines
+
+- Every file starts with `declare(strict_types=1);`.
+- Code, comments and messages are written in English.
+- Public methods have precise types; use PHPDoc generics where PHP's types are not enough.
+- Exceptions should say what was wrong and where, for example the cell address (`B7`).
+- Changes to the hot path (`XlsxSheet::row()` and cell writing) should not slow it down. Measure a large export before and after.
+
+## License
+
+By contributing, you agree that your contributions are licensed under the [MIT license](LICENSE).
