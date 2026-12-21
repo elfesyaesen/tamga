@@ -218,6 +218,46 @@ abstract class TestCase extends BaseTestCase
         return $out;
     }
 
+    /**
+     * Second, independent reader: Python's zipfile, with CRC checks. Skipped
+     * when Python is not installed.
+     *
+     * @param array<string, int> $sizes entry → uncompressed size
+     */
+    protected function assertPythonReads(string $file, array $sizes): void
+    {
+        $python = null;
+
+        foreach (['python3', 'python'] as $candidate) {
+            exec($candidate . ' --version 2>&1', $out, $code);
+
+            if ($code === 0) {
+                $python = $candidate;
+                break;
+            }
+        }
+
+        if ($python === null) {
+            return;
+        }
+
+        // No double quotes: Windows' escapeshellarg() would turn them into spaces.
+        $script = 'import json, sys, zipfile; z = zipfile.ZipFile(sys.argv[1]); '
+            . 'print(json.dumps(dict(bad=z.testzip(), sizes={i.filename: i.file_size for i in z.infolist()})))';
+
+        exec($python . ' -c ' . escapeshellarg($script) . ' ' . escapeshellarg($file) . ' 2>&1', $output, $code);
+        self::assertSame(0, $code, implode("\n", $output));
+
+        $result = json_decode(implode('', $output), true, flags: JSON_THROW_ON_ERROR);
+        self::assertIsArray($result);
+        self::assertNull($result['bad'], 'Python found a bad CRC');
+        self::assertIsArray($result['sizes']);
+
+        foreach ($sizes as $name => $size) {
+            self::assertSame($size, $result['sizes'][$name] ?? null, 'Python: size of ' . $name);
+        }
+    }
+
     private static function removeDir(string $dir): void
     {
         if (!is_dir($dir)) {

@@ -46,6 +46,22 @@ final class LayoutTest extends TestCase
         $this->book()->addSheet('S')->columnWidths([0 => 300]);
     }
 
+    /** Fixed columns are not measured, whatever their content; the others still are. */
+    public function testFixedColumnsSkipMeasuringOthersDoNot(): void
+    {
+        $book = $this->book();
+        $book->addSheet('S')
+            ->columnWidths([0 => 10, 1 => 11])
+            ->row([str_repeat('ş', 50), new Cell(123456789.5, Style::number(2)), str_repeat('ğ', 20), new Cell(-1234.5, Style::number(2))]);
+
+        $widths = $this->widths($this->save($book));
+
+        self::assertSame('10', $widths[1]);
+        self::assertSame('11', $widths[2]);
+        self::assertSame('22', $widths[3], 'characters, not bytes, + 2');
+        self::assertSame((string) (strlen('-1,234.50') + 2), $widths[4]);
+    }
+
     public function testAutoWidthsClampAndUseLongestLine(): void
     {
         $book = $this->book();

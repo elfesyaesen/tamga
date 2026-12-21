@@ -145,46 +145,6 @@ final class ZipOutputTest extends TestCase
         $zip->write(str_repeat('x', 200));
     }
 
-    /**
-     * Second, independent reader: Python's zipfile, with CRC checks. Skipped
-     * when Python is not installed.
-     *
-     * @param array<string, int> $sizes entry → uncompressed size
-     */
-    private function assertPythonReads(string $file, array $sizes): void
-    {
-        $python = null;
-
-        foreach (['python3', 'python'] as $candidate) {
-            exec($candidate . ' --version 2>&1', $out, $code);
-
-            if ($code === 0) {
-                $python = $candidate;
-                break;
-            }
-        }
-
-        if ($python === null) {
-            return;
-        }
-
-        // No double quotes: Windows' escapeshellarg() would turn them into spaces.
-        $script = 'import json, sys, zipfile; z = zipfile.ZipFile(sys.argv[1]); '
-            . 'print(json.dumps(dict(bad=z.testzip(), sizes={i.filename: i.file_size for i in z.infolist()})))';
-
-        exec($python . ' -c ' . escapeshellarg($script) . ' ' . escapeshellarg($file) . ' 2>&1', $output, $code);
-        self::assertSame(0, $code, implode("\n", $output));
-
-        $result = json_decode(implode('', $output), true, flags: JSON_THROW_ON_ERROR);
-        self::assertIsArray($result);
-        self::assertNull($result['bad'], 'Python found a bad CRC');
-        self::assertIsArray($result['sizes']);
-
-        foreach ($sizes as $name => $size) {
-            self::assertSame($size, $result['sizes'][$name] ?? null, 'Python: size of ' . $name);
-        }
-    }
-
     public function testStoredEntryNeedsCrcAndSize(): void
     {
         $zip = new ZipOutput($this->memory(), 0);
@@ -216,5 +176,78 @@ final class ZipOutputTest extends TestCase
 
         $this->expectException(LogicException::class);
         $zip->finish();
+    }
+
+    public function testCrcCombineMatchesCrcOfJoinedData(): void
+    {
+        $cases = [
+            ['', ''],
+            ['a', ''],
+            ['', 'b'],
+            ['abc', 'defgh'],
+            [str_repeat('x', 1_000), random_bytes(12_345)],
+            [random_bytes(7), random_bytes(1_048_576 + 3)],
+        ];
+
+        foreach ($cases as [$a, $b]) {
+            self::assertSame(crc32($a . $b), ZipOutput::crcCombine(crc32($a), crc32($b), strlen($b)), strlen($a) . ' + ' . strlen($b));
+        }
+    }
+
+    /**
+     * Three deflate streams (sync flush, sync flush, finish) joined into one
+     * entry, as sheets are written: readers see one valid entry.
+     */
+    public function testEntryDeflatedInAdvanceIsCopiedAsIs(): void
+    {
+        $parts = ['<head>', str_repeat("row with ŞĞÜ 😀 12345\n", 20_000), '<foot>'];
+
+        foreach ([ZipOutput::LIMIT, 100] as $zip64From) {
+            $file = $this->archive(static function (ZipOutput $zip) use ($parts): void {
+                $streams = [];
+                $crc     = 0;
+                $size    = 0;
+
+                foreach ($parts as $i => $part) {
+                    $context = deflate_init(ZLIB_ENCODING_RAW, ['level' => 1]);
+                    self::assertNotFalse($context);
+                    $stream = deflate_add($context, $part, $i === 2 ? ZLIB_FINISH : ZLIB_SYNC_FLUSH);
+                    self::assertIsString($stream);
+                    $streams[] = $stream;
+                    $crc       = $i === 0 ? crc32($part) : ZipOutput::crcCombine($crc, crc32($part), strlen($part));
+                    $size     += strlen($part);
+                }
+
+                $zip->addString('a.txt', 'small');
+                $zip->beginCompressed('joined.txt', $crc, $size, strlen(implode('', $streams)));
+
+                foreach ($streams as $stream) {
+                    $zip->write($stream);
+                }
+
+                $zip->end();
+                $zip->addString('late.txt', 'after');
+            }, 1, $zip64From);
+
+            self::assertSame(implode('', $parts), $this->part($file, 'joined.txt'));
+            self::assertSame('after', $this->part($file, 'late.txt'));
+            $this->assertPythonReads($file, ['joined.txt' => strlen(implode('', $parts)), 'late.txt' => 5]);
+        }
+    }
+
+    public function testEntryDeflatedInAdvanceMustMatchAnnouncedSize(): void
+    {
+        $zip = new ZipOutput($this->memory(), 1);
+        $zip->beginCompressed('x', crc32('abc'), 3, 10);
+        $zip->write('short');
+
+        $this->expectException(LogicException::class);
+        $zip->end();
+    }
+
+    public function testStoredArchiveRefusesDeflatedEntry(): void
+    {
+        $this->expectException(LogicException::class);
+        (new ZipOutput($this->memory(), 0))->beginCompressed('x', 0, 0, 0);
     }
 }

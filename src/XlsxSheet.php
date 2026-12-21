@@ -6,6 +6,8 @@ namespace Tamga;
 
 use BackedEnum;
 use DateTimeInterface;
+use DeflateContext;
+use HashContext;
 use InvalidArgumentException;
 use LogicException;
 use OverflowException;
@@ -17,9 +19,13 @@ use Throwable;
  * A worksheet — streams its rows to a temporary file.
  *
  * Only column widths are kept in memory. `<cols>` / `<sheetViews>` must come
- * BEFORE `<sheetData>`, so when the workbook is saved the header is built
- * first and the row data is then streamed from the temporary file into the
- * (compressing) ZIP output — the sheet XML never exists as a separate file.
+ * BEFORE `<sheetData>`, so the header can only be built when the sheet is
+ * closed. The rows are therefore deflated AS THEY ARE WRITTEN, as their own
+ * deflate stream ending in a sync flush; on save the header and the footer
+ * are deflated as two more streams and the three are joined into one ZIP
+ * entry, their CRCs combined. The temporary file holds compressed data and
+ * saving only copies it. Stored workbooks (level 0) and 32-bit PHP keep the
+ * raw XML and compress (or store) it on save.
  *
  * ── CELL VALUES ─────────────────────────────────────────────────────────
  *
@@ -86,6 +92,20 @@ final class XlsxSheet
 
     private readonly string $bodyPath;
 
+    /** Deflates the rows as they are written; null when they are kept raw. */
+    private ?DeflateContext $deflate = null;
+
+    private ?HashContext $hash = null;
+
+    /** CRC-32 of the raw row XML, once the sheet is closed. */
+    private int $bodyCrc = 0;
+
+    /** Bytes of raw row XML that went into the deflate stream. */
+    private int $deflated = 0;
+
+    /** Deflate level of the header and footer streams. */
+    private readonly int $level;
+
     private string $header = '';
 
     private string $footer = '';
@@ -140,6 +160,9 @@ final class XlsxSheet
 
     private bool $finished = false;
 
+    /** The temporary file holds deflated rows (see the class comment). */
+    private bool $joined = false;
+
     /**
      * @internal Use `XlsxWriter::addSheet()`.
      */
@@ -147,6 +170,7 @@ final class XlsxSheet
         private readonly StyleRegistry $styles,
         public readonly string $name,
         string $tempDir,
+        int $compression = 0,
     ) {
         $path   = @tempnam($tempDir, 'xlsx');
         $handle = $path === false ? false : fopen($path, 'wb');
@@ -158,6 +182,19 @@ final class XlsxSheet
         $this->bodyPath     = $path;
         $this->body         = $handle;
         $this->defaultStyle = Style::default();
+        $this->level        = $compression;
+
+        // Joining the deflate streams needs crcCombine(), i.e. 64-bit integers.
+        if ($compression > 0 && PHP_INT_SIZE >= 8) {
+            $deflate = deflate_init(ZLIB_ENCODING_RAW, ['level' => $compression]);
+
+            if ($deflate === false) {
+                throw new RuntimeException('Cannot initialise deflate.');
+            }
+
+            $this->deflate = $deflate;
+            $this->hash    = hash_init('crc32b');
+        }
     }
 
     public function __destruct()
@@ -277,12 +314,16 @@ final class XlsxSheet
             return $this;
         }
 
-        $this->bytes  += strlen($xml);
-        $this->buffer .= $xml;
+        $this->bytes += strlen($xml);
 
-        if (strlen($this->buffer) >= self::BUFFER_SIZE) {
+        // Flushed BEFORE the new row is added, so the buffer always holds the
+        // last row: `close()` needs input to end the deflate stream with, as
+        // PHP's deflate_add() returns nothing for an empty sync flush.
+        if (strlen($this->buffer) + strlen($xml) > self::BUFFER_SIZE && $this->buffer !== '') {
             $this->flush();
         }
+
+        $this->buffer .= $xml;
 
         if ($last > $this->lastColumn) {
             $this->lastColumn = $last;
@@ -382,7 +423,25 @@ final class XlsxSheet
     public function close(): void
     {
         $this->assertOpen();
-        $this->flush();
+
+        $hash = $this->hash;
+
+        if ($this->deflate !== null && $hash !== null) {
+            // End the row stream on a byte boundary without a final block, so
+            // that the footer's stream can follow it. A sheet without rows
+            // has an empty row stream, which joins just as well.
+            if ($this->buffer !== '') {
+                $this->put($this->buffer, ZLIB_SYNC_FLUSH);
+                $this->buffer = '';
+            }
+
+            $this->bodyCrc = ZipOutput::crc(hash_final($hash, true));
+            $this->deflate = null;
+            $this->hash    = null;
+            $this->joined  = true;
+        } else {
+            $this->flush();
+        }
 
         $body = $this->body;
         $this->finished = true;
@@ -423,6 +482,12 @@ final class XlsxSheet
 
         clearstatcache(true, $this->bodyPath);
 
+        if ($this->joined) {
+            $this->streamJoined($zip, $name);
+
+            return;
+        }
+
         // The size decides whether the entry needs ZIP64 (4 GiB or more).
         $size = strlen($this->header) + (int) filesize($this->bodyPath) + strlen($this->footer);
 
@@ -439,7 +504,13 @@ final class XlsxSheet
         }
 
         $zip->write($this->header);
+        $this->copyBody($zip);
+        $zip->write($this->footer);
+        $zip->end();
+    }
 
+    private function copyBody(ZipOutput $zip): void
+    {
         $in = fopen($this->bodyPath, 'rb');
 
         if ($in === false) {
@@ -459,9 +530,40 @@ final class XlsxSheet
         } finally {
             fclose($in);
         }
+    }
 
-        $zip->write($this->footer);
+    /** Header and footer deflated now, rows already deflated: copied into one entry. */
+    private function streamJoined(ZipOutput $zip, string $name): void
+    {
+        $header = self::deflate($this->header, ZLIB_SYNC_FLUSH, $this->level);
+        $footer = self::deflate($this->footer, ZLIB_FINISH, $this->level);
+        $stored = (int) filesize($this->bodyPath);
+
+        $crc = ZipOutput::crcCombine(crc32($this->header), $this->bodyCrc, $this->deflated);
+        $crc = ZipOutput::crcCombine($crc, crc32($this->footer), strlen($this->footer));
+
+        $zip->beginCompressed(
+            $name,
+            $crc,
+            strlen($this->header) + $this->deflated + strlen($this->footer),
+            strlen($header) + $stored + strlen($footer),
+        );
+        $zip->write($header);
+        $this->copyBody($zip);
+        $zip->write($footer);
         $zip->end();
+    }
+
+    private static function deflate(string $data, int $mode, int $level): string
+    {
+        $context = deflate_init(ZLIB_ENCODING_RAW, ['level' => $level]);
+        $out     = $context === false ? false : deflate_add($context, $data, $mode);
+
+        if ($out === false) {
+            throw new RuntimeException('Deflate failed.');
+        }
+
+        return $out;
     }
 
     /**
@@ -491,16 +593,33 @@ final class XlsxSheet
         }
     }
 
+    /** Writes row XML to the temporary file, deflated when the rows are compressed. */
+    private function put(string $xml, int $mode): void
+    {
+        $data = $xml;
+
+        if ($this->deflate !== null && $this->hash !== null) {
+            hash_update($this->hash, $xml);
+            $this->deflated += strlen($xml);
+            $data = deflate_add($this->deflate, $xml, $mode);
+
+            if ($data === false) {
+                throw new RuntimeException('Cannot compress rows of sheet: ' . $this->name);
+            }
+        }
+
+        if ($data !== '' && (!is_resource($this->body) || fwrite($this->body, $data) === false)) {
+            throw new RuntimeException('Cannot write rows of sheet: ' . $this->name);
+        }
+    }
+
     private function flush(): void
     {
         if ($this->buffer === '') {
             return;
         }
 
-        if (!is_resource($this->body) || fwrite($this->body, $this->buffer) === false) {
-            throw new RuntimeException('Cannot write rows of sheet: ' . $this->name);
-        }
-
+        $this->put($this->buffer, ZLIB_NO_FLUSH);
         $this->buffer = '';
     }
 
@@ -557,10 +676,21 @@ final class XlsxSheet
 
         $wrap = false;
 
-        if (strlen($value) <= self::MAX_CELL_TEXT && preg_match('/[^\x20-\x7E]/', $value) === 0) {
+        if (strlen($value) > self::MAX_CELL_TEXT) {
+            $width = -1;   // the slow path below truncates it
+        } elseif (preg_match('/[^\x20-\x7E]/', $value) === 0) {
             // Printable ASCII: nothing to clean, one line, one byte per character.
             $width = strlen($value);
+        } elseif (preg_match('/[\x00-\x08\x0A-\x1F\x{FFFE}\x{FFFF}]/u', $value) === 0) {
+            // Valid UTF-8 (`/u` fails otherwise) without control characters,
+            // line breaks or non-characters: nothing to clean, one line.
+            // Its width is only measured when the column has none set.
+            $width = isset($this->fixedWidths[$c]) ? 0 : mb_strlen($value, 'UTF-8');
         } else {
+            $width = -1;
+        }
+
+        if ($width < 0) {
             if (!Text::isClean($value)) {
                 $value = Text::clean($value);
             }
@@ -619,7 +749,7 @@ final class XlsxSheet
             if ($width > ($this->widths[$c] ?? 0)) {
                 $this->widths[$c] = $width;
             }
-        } else {
+        } elseif (!isset($this->fixedWidths[$c])) {
             $slot      = $value < 0 ? 1 : 0;
             $magnitude = abs((float) $value);
 

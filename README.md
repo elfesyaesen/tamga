@@ -128,6 +128,7 @@ $book->writeTo(fopen('php://output', 'wb'));
 - Text with line breaks wraps onto several lines in the cell.
 - Column widths are calculated automatically; `columnWidths()` or a column's `width:` sets them explicitly.
 - Sheets and workbooks of 4 GiB or more are written as ZIP64 automatically (64-bit PHP); smaller files stay plain ZIP for the widest compatibility. Excel's own limits still apply: 1,048,576 rows and 16,384 columns per sheet.
+- Rows are compressed as they are written, so the temporary files take about as much disk space as the finished workbook, and saving mostly copies them.
 - Files are compressed at deflate level 1 by default, for speed. For smaller files (about a fifth smaller, a little slower) pass a higher level: `new XlsxWriter(compression: 6)`; `0` stores without compression.
 - For the best speed in production, enable OPcache (and optionally its JIT); it cuts the time spent per cell by about a third.
 - Out of scope: formulas, colours, borders, merged cells, charts and reading files. For those, see [PhpSpreadsheet](https://github.com/PHPOffice/PhpSpreadsheet).

@@ -102,6 +102,40 @@ final class CellTypesTest extends TestCase
         self::assertSame([['=SUM(A1:A2)', '+1', '<b>&"\'']], $this->readBack($file)['S']);
     }
 
+    /**
+     * Valid non-ASCII text takes a fast path; anything that needs cleaning or
+     * wrapping must still reach the slow one.
+     */
+    public function testNonAsciiTextFastAndSlowPaths(): void
+    {
+        [$file, $xp] = $this->writeRow([
+            'Gülşen Ağaoğlu',      // fast: valid UTF-8, one line
+            "Tab\there",           // fast: tab is allowed
+            "DEL\x7Fkept",         // fast: U+007F is valid XML
+            "x\u{FFFE}y\u{FFFF}z", // slow: non-characters removed
+            "Şube\nİzmir",         // slow: line break wraps
+            "Çağ\xC3rı",           // slow: broken UTF-8 repaired
+            "ğ\x0Bü",              // slow: control character removed
+        ]);
+        $row = $this->readBack($file)['S'][0];
+
+        self::assertSame('Gülşen Ağaoğlu', $row[0]);
+        self::assertSame("Tab\there", $row[1]);
+        self::assertSame("DEL\x7Fkept", $row[2]);
+        self::assertSame('xyz', $row[3]);
+        self::assertSame("Şube\nİzmir", $row[4]);
+        self::assertIsString($row[5]);
+        self::assertTrue(mb_check_encoding($row[5], 'UTF-8'));
+        self::assertStringStartsWith('Çağ', $row[5]);
+        self::assertSame('ğü', $row[6]);
+
+        $styles = $this->xpath($this->part($file, 'xl/styles.xml'));
+        $wraps  = fn (string $ref): bool => $this->nodeCount($styles, '//m:cellXfs/m:xf[' . ((int) ($this->mustCell($xp, $ref)->getAttribute('s') ?: '0') + 1) . ']/m:alignment[@wrapText="1"]') === 1;
+
+        self::assertTrue($wraps('E1'), 'line break wraps');
+        self::assertFalse($wraps('A1'));
+    }
+
     public function testStringsAreCleanedNormalisedAndTruncated(): void
     {
         $long = str_repeat('ş', XlsxSheet::MAX_CELL_TEXT + 100);

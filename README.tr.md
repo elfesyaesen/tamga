@@ -128,6 +128,7 @@ Ondalık ve binlik ayırıcılar dosyaya yazılmaz; Excel bunları okuyanın bö
 - Satır sonu içeren metinler hücrede birden fazla satıra kaydırılarak gösterilir.
 - Sütun genişlikleri otomatik hesaplanır; `columnWidths()` ya da sütunun `width:` parametresiyle elle verilebilir.
 - 4 GiB ve üzerindeki sayfalar ve çalışma kitapları otomatik olarak ZIP64 biçiminde yazılır (64-bit PHP); daha küçük dosyalar en geniş uyumluluk için düz ZIP olarak kalır. Excel'in kendi sınırları yine geçerlidir: sayfa başına 1.048.576 satır ve 16.384 sütun.
+- Satırlar yazılırken sıkıştırılır; geçici dosyalar diskte yaklaşık bitmiş dosya kadar yer kaplar ve kaydetme çoğunlukla bunları kopyalamaktan ibarettir.
 - Dosyalar hız için varsayılan olarak deflate düzey 1 ile sıkıştırılır. Daha küçük dosya için (yaklaşık beşte bir daha küçük, biraz daha yavaş) daha yüksek bir düzey verin: `new XlsxWriter(compression: 6)`; `0` sıkıştırmadan saklar.
 - Üretim ortamında en iyi hız için OPcache'i (isterseniz JIT'i de) açın; hücre başına harcanan süreyi yaklaşık üçte bir azaltır.
 - Kapsam dışı: formüller, renkler, kenarlıklar, birleştirilmiş hücreler, grafikler ve dosya okuma. Bunlar için [PhpSpreadsheet](https://github.com/PHPOffice/PhpSpreadsheet)'e bakın.

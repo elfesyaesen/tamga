@@ -99,7 +99,7 @@ final class XlsxWriter
     {
         $this->assertOpen();
 
-        $sheet = new XlsxSheet($this->styles, $this->uniqueName($name), $this->tempDir);
+        $sheet = new XlsxSheet($this->styles, $this->uniqueName($name), $this->tempDir, $this->compression);
 
         $this->sheets[] = $sheet;
 

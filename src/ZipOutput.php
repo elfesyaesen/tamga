@@ -21,6 +21,8 @@ use RuntimeException;
  *   descriptor (general purpose flag bit 3) because the compressed size is
  *   only known at the end. Streamed STORED entries must be given their CRC and
  *   size up front instead, since a reader cannot find the end of stored data.
+ * - Entries deflated in advance (`beginCompressed` / `write` / `end`) are
+ *   copied as they are; their CRC and both sizes go in the local header.
  * - ZIP64 only where it is needed: an entry announced as 4 GiB or more gets
  *   ZIP64 sizes (local header, data descriptor, central directory); offsets,
  *   the directory and the entry count switch to ZIP64 when they outgrow
@@ -64,7 +66,12 @@ final class ZipOutput
     /** @var list<array{name: string, flags: int, method: int, crc: int, compressed: int, size: int, offset: int, zip64: bool}> */
     private array $entries = [];
 
-    /** @var array{name: string, flags: int, method: int, crc: int, offset: int, expected: int|null, zip64: bool}|null */
+    /**
+     * `expected`: bytes the caller will write (stored or deflated in advance);
+     * `total`: the uncompressed size to record for such an entry.
+     *
+     * @var array{name: string, flags: int, method: int, crc: int, offset: int, expected: int|null, total: int|null, zip64: bool}|null
+     */
     private ?array $open = null;
 
     private ?DeflateContext $deflate = null;
@@ -143,7 +150,7 @@ final class ZipOutput
             $zip64 = $this->needsZip64($size);
 
             $this->localHeader($name, self::FLAG_UTF8, self::METHOD_STORE, $crc, $size, $size, $zip64);
-            $this->open = ['name' => $name, 'flags' => self::FLAG_UTF8, 'method' => self::METHOD_STORE, 'crc' => $crc, 'offset' => $offset, 'expected' => $size, 'zip64' => $zip64];
+            $this->open = ['name' => $name, 'flags' => self::FLAG_UTF8, 'method' => self::METHOD_STORE, 'crc' => $crc, 'offset' => $offset, 'expected' => $size, 'total' => $size, 'zip64' => $zip64];
 
             return;
         }
@@ -162,7 +169,29 @@ final class ZipOutput
         $this->hash    = hash_init('crc32b');
 
         $this->localHeader($name, $flags, self::METHOD_DEFLATE, 0, 0, 0, $zip64);
-        $this->open = ['name' => $name, 'flags' => $flags, 'method' => self::METHOD_DEFLATE, 'crc' => 0, 'offset' => $offset, 'expected' => null, 'zip64' => $zip64];
+        $this->open = ['name' => $name, 'flags' => $flags, 'method' => self::METHOD_DEFLATE, 'crc' => 0, 'offset' => $offset, 'expected' => null, 'total' => null, 'zip64' => $zip64];
+    }
+
+    /**
+     * Starts an entry whose content was deflated (raw deflate) in advance:
+     * `write()` copies the `$compressed` bytes as they are. `$crc` and `$size`
+     * describe the uncompressed content.
+     */
+    public function beginCompressed(string $name, int $crc, int $size, int $compressed): void
+    {
+        $this->assertNoOpenEntry();
+
+        if ($this->level === 0) {
+            throw new LogicException('A deflated entry cannot be added to a stored archive.');
+        }
+
+        $offset           = $this->offset;
+        $this->size       = 0;
+        $this->compressed = 0;
+        $zip64            = $this->needsZip64(max($size, $compressed));
+
+        $this->localHeader($name, self::FLAG_UTF8, self::METHOD_DEFLATE, $crc, $compressed, $size, $zip64);
+        $this->open = ['name' => $name, 'flags' => self::FLAG_UTF8, 'method' => self::METHOD_DEFLATE, 'crc' => $crc, 'offset' => $offset, 'expected' => $compressed, 'total' => $size, 'zip64' => $zip64];
     }
 
     public function write(string $data): void
@@ -177,7 +206,7 @@ final class ZipOutput
 
         $this->size += strlen($data);
 
-        if (!$this->open['zip64'] && $this->size >= $this->zip64From) {
+        if (!$this->open['zip64'] && $this->size >= $this->zip64From && $this->open['expected'] === null) {
             throw $this->unannounced($this->open['name']);
         }
 
@@ -231,10 +260,10 @@ final class ZipOutput
                 ? pack('VVPP', 0x0807_4B50, $crc, $this->compressed, $this->size)
                 : pack('VVVV', 0x0807_4B50, $crc, $this->compressed, $this->size));
         } elseif ($open['expected'] !== $this->size) {
-            throw new LogicException(sprintf('Stored entry %s: %d bytes announced, %d written.', $open['name'], $open['expected'] ?? 0, $this->size));
+            throw new LogicException(sprintf('Entry %s: %d bytes announced, %d written.', $open['name'], $open['expected'] ?? 0, $this->size));
         }
 
-        $this->record($open['name'], $open['flags'], $open['method'], $crc, $this->compressed, $this->size, $open['offset'], $open['zip64']);
+        $this->record($open['name'], $open['flags'], $open['method'], $crc, $this->compressed, $open['total'] ?? $this->size, $open['offset'], $open['zip64']);
 
         $this->open    = null;
         $this->deflate = null;
@@ -324,6 +353,81 @@ final class ZipOutput
         $value = unpack('N', $binary);
 
         return is_array($value) && is_int($value[1]) ? $value[1] : 0;
+    }
+
+    /**
+     * CRC-32 of A followed by B, from the CRC of A, the CRC of B and the
+     * length of B (zlib's `crc32_combine`). Needs 64-bit PHP.
+     */
+    public static function crcCombine(int $crcA, int $crcB, int $lengthB): int
+    {
+        if ($lengthB <= 0) {
+            return $crcA;
+        }
+
+        // Operator for one zero bit, then squared up to the bits of $lengthB.
+        $odd = [0xEDB8_8320];
+
+        for ($n = 0, $row = 1; $n < 31; $n++, $row <<= 1) {
+            $odd[] = $row;
+        }
+
+        $even = self::gf2Square($odd);    // two zero bits
+        $odd  = self::gf2Square($even);   // four zero bits
+
+        do {
+            $even = self::gf2Square($odd);    // first: one zero byte
+
+            if (($lengthB & 1) === 1) {
+                $crcA = self::gf2Times($even, $crcA);
+            }
+
+            $lengthB >>= 1;
+
+            if ($lengthB === 0) {
+                break;
+            }
+
+            $odd = self::gf2Square($even);
+
+            if (($lengthB & 1) === 1) {
+                $crcA = self::gf2Times($odd, $crcA);
+            }
+
+            $lengthB >>= 1;
+        } while ($lengthB !== 0);
+
+        return $crcA ^ $crcB;
+    }
+
+    /** @param list<int> $matrix */
+    private static function gf2Times(array $matrix, int $vector): int
+    {
+        $sum = 0;
+
+        for ($i = 0; $vector !== 0; $i++, $vector >>= 1) {
+            if (($vector & 1) === 1) {
+                $sum ^= $matrix[$i];
+            }
+        }
+
+        return $sum;
+    }
+
+    /**
+     * @param list<int> $matrix
+     *
+     * @return list<int>
+     */
+    private static function gf2Square(array $matrix): array
+    {
+        $square = [];
+
+        foreach ($matrix as $column) {
+            $square[] = self::gf2Times($matrix, $column);
+        }
+
+        return $square;
     }
 
     private function localHeader(string $name, int $flags, int $method, int $crc, int $compressed, int $size, bool $zip64): void
