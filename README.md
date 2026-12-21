@@ -10,8 +10,8 @@ Tamga turns any iterable (an array, a generator, a database cursor) into a clean
 
 ## Features
 
-- **Fast.** 100,000 rows × 10 columns in under 2 seconds. In our measurements that is 2–10× faster than popular PHP spreadsheet libraries.
-- **Constant memory.** About 6 MB of peak memory, at 10,000 rows and at 1,000,000 rows alike.
+- **Fast.** 100,000 rows × 10 columns in about a second. In our measurements that is 2–10× faster than popular PHP spreadsheet libraries.
+- **Constant memory.** At most about 6 MB of peak memory, at 10,000 rows and at 1,000,000 rows alike.
 - **Real types.** Numbers, dates and booleans become real Excel values that sort, filter and sum correctly.
 - **Safe by default.** Text is never treated as a formula, long IDs are never rounded, and a value Tamga cannot write raises an exception instead of being written wrong.
 - **Schema-first exports.** Define each column's header, value, format and width once; PHPStan checks the types.
@@ -23,7 +23,7 @@ Tamga turns any iterable (an array, a generator, a database cursor) into a clean
 composer require tamga/excel
 ```
 
-Requires PHP 8.3 or later.
+Requires PHP 8.4 or later.
 
 ## Usage
 
@@ -71,12 +71,12 @@ $book->save('orders.xlsx');
 
 ### Stream from MariaDB / MySQL
 
-Use an unbuffered query: rows go straight from the database to the file without being held in memory.
+Use an unbuffered query: rows go straight from the database to the file without being held in memory. The example continues the one above (`$book`, `Export`, `Style`); `$pdo` is your PDO connection.
 
 ```php
 $stmt = $pdo->prepare(
     'SELECT id, created_at, customer, total FROM orders ORDER BY id',
-    [Pdo\Mysql::ATTR_USE_BUFFERED_QUERY => false],   // PHP 8.3: PDO::MYSQL_ATTR_USE_BUFFERED_QUERY
+    [Pdo\Mysql::ATTR_USE_BUFFERED_QUERY => false],
 );
 $stmt->setFetchMode(PDO::FETCH_ASSOC);
 $stmt->execute();
@@ -90,6 +90,8 @@ Export::of($stmt)
 ```
 
 `pdo_mysql` returns `DECIMAL` and `DATE` columns as strings. Convert them as shown above; otherwise Excel treats them as text.
+
+While an unbuffered result is being read, the same connection cannot run other queries. Run them before the export, or use a second connection.
 
 ### Send as a download
 

@@ -10,7 +10,7 @@ Tamga, herhangi bir iterable'ı (dizi, generator, veritabanı imleci) düzgün b
 
 ## Özellikler
 
-- **Hızlı.** 100.000 satır × 10 sütun 2 saniyenin altında yazılır. Ölçümlerimizde bu, yaygın PHP tablo kütüphanelerinden 2–10 kat daha hızlı.
+- **Hızlı.** 100.000 satır × 10 sütun yaklaşık bir saniyede yazılır. Ölçümlerimizde bu, yaygın PHP tablo kütüphanelerinden 2–10 kat daha hızlı.
 - **Sabit bellek.** 10.000 satırda da 1.000.000 satırda da en fazla yaklaşık 6 MB bellek kullanır.
 - **Gerçek tipler.** Sayılar, tarihler ve mantıksal değerler Excel'de gerçek değer olarak yazılır; doğru sıralanır, süzülür ve toplanır.
 - **Varsayılan olarak güvenli.** Metin asla formül olarak çalışmaz, uzun kimlik numaraları yuvarlanmaz; Tamga'nın yazamayacağı bir değer yanlış yazılmak yerine hata fırlatır.
@@ -23,7 +23,7 @@ Tamga, herhangi bir iterable'ı (dizi, generator, veritabanı imleci) düzgün b
 composer require tamga/excel
 ```
 
-PHP 8.3 veya üstü gerekir.
+PHP 8.4 veya üstü gerekir.
 
 ## Kullanım
 
@@ -71,12 +71,12 @@ $book->save('orders.xlsx');
 
 ### MariaDB / MySQL'den akıtmak
 
-Tamponsuz (unbuffered) sorgu kullanın: satırlar bellekte tutulmadan doğrudan veritabanından dosyaya gider.
+Tamponsuz (unbuffered) sorgu kullanın: satırlar bellekte tutulmadan doğrudan veritabanından dosyaya gider. Örnek, yukarıdakinin devamıdır (`$book`, `Export`, `Style`); `$pdo` sizin PDO bağlantınızdır.
 
 ```php
 $stmt = $pdo->prepare(
     'SELECT id, created_at, customer, total FROM orders ORDER BY id',
-    [Pdo\Mysql::ATTR_USE_BUFFERED_QUERY => false],   // PHP 8.3: PDO::MYSQL_ATTR_USE_BUFFERED_QUERY
+    [Pdo\Mysql::ATTR_USE_BUFFERED_QUERY => false],
 );
 $stmt->setFetchMode(PDO::FETCH_ASSOC);
 $stmt->execute();
@@ -90,6 +90,8 @@ Export::of($stmt)
 ```
 
 `pdo_mysql`, `DECIMAL` ve `DATE` sütunlarını metin olarak döndürür. Bunları yukarıdaki gibi çevirin; aksi halde Excel onları metin olarak görür.
+
+Tamponsuz bir sonuç okunurken aynı bağlantı başka sorgu çalıştıramaz. Diğer sorguları dışa aktarmadan önce çalıştırın ya da ikinci bir bağlantı kullanın.
 
 ### İndirme olarak sunmak
 

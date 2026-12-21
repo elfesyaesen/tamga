@@ -162,4 +162,66 @@ final class CompressedRowsTest extends TestCase
             self::assertSame([3_000, 'Çağrı 3000'], [$this->readBack($file)['S'][2_999][0], $this->readBack($file)['S'][2_999][2]], 'level ' . $level);
         }
     }
+
+    /**
+     * Regression guard: a deflate context takes about 256 KB, so one per
+     * sheet made 500 small sheets cost about 130 MB.
+     */
+    public function testManySmallSheetsUseLittleMemory(): void
+    {
+        $book   = $this->book();
+        $before = memory_get_usage();
+
+        for ($i = 0; $i < 500; $i++) {
+            $book->addSheet('S' . $i)->row([$i, 'Şube ' . $i, 1.5]);
+        }
+
+        $used = memory_get_usage() - $before;
+        self::assertLessThan(10 * 1_048_576, $used, sprintf('500 sheets took %.1f MB', $used / 1_048_576));
+
+        $file = $this->save($book);
+        self::assertSame([[499, 'Şube 499', 1.5]], $this->readBack($file)['S499']);
+    }
+
+    /**
+     * Large sheets written in turns share one deflate context: each sheet's
+     * rows become several joined streams, and only one context is alive.
+     */
+    public function testInterleavedLargeSheetsShareOneContext(): void
+    {
+        $book   = $this->book();
+        $sheets = [];
+        $before = memory_get_usage();
+
+        for ($s = 0; $s < 30; $s++) {
+            $sheets[] = $book->addSheet('S' . $s);
+        }
+
+        for ($r = 1; $r <= 1_500; $r++) {
+            foreach ($sheets as $s => $sheet) {
+                $sheet->row([$r, 'Müşteri ' . ($r * 31 % 997), 'sheet ' . $s]);
+            }
+        }
+
+        // 30 contexts would be about 7.5 MB; one context plus 30 buffers of
+        // at most 64 KB stays well under that.
+        $used = memory_get_usage() - $before;
+        self::assertLessThan(4 * 1_048_576, $used, sprintf('30 large sheets took %.1f MB', $used / 1_048_576));
+
+        foreach ($sheets as $sheet) {
+            self::assertLessThan($this->rawBytes($sheet) / 4, $this->tempFileSize($sheet), 'rows are deflated');
+        }
+
+        $file   = $this->save($book);
+        $sizes  = [];
+        $values = $this->readBack($file);
+
+        foreach ([1, 15, 30] as $index) {
+            $sizes['xl/worksheets/sheet' . $index . '.xml'] = strlen($this->checkedSheet($file, $index));
+            self::assertCount(1_500, $values['S' . ($index - 1)]);
+            self::assertSame([1_500, 'Müşteri ' . (1_500 * 31 % 997), 'sheet ' . ($index - 1)], $values['S' . ($index - 1)][1_499]);
+        }
+
+        $this->assertPythonReads($file, $sizes);
+    }
 }

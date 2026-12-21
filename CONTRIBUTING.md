@@ -21,7 +21,7 @@ Tamga deliberately stays small: it writes data quickly and correctly. Formulas, 
 
 ## Development setup
 
-You need PHP 8.3 or later with the `zlib`, `mbstring`, `json`, `dom` and `zip` extensions, and Composer.
+You need PHP 8.4 or later with the `zlib`, `mbstring`, `json`, `dom` and `zip` extensions, and Composer.
 
 ```bash
 git clone <your fork>
@@ -33,7 +33,7 @@ composer check        # static analysis + tests
 | Command | What it does |
 |---|---|
 | `composer test` | Runs the PHPUnit test suite |
-| `composer analyse` | Runs PHPStan at level `max` for PHP 8.3–8.5 |
+| `composer analyse` | Runs PHPStan at level `max` for PHP 8.4–8.5 |
 | `composer check` | Runs both; this is what CI runs |
 
 One test opens a generated file in LibreOffice. It is skipped when `soffice` is not installed; CI runs it.

@@ -58,6 +58,9 @@ final class XlsxWriter
     /** @var list<XlsxSheet> */
     private array $sheets = [];
 
+    /** One deflate context for the whole workbook (see DeflateSlot). */
+    private readonly DeflateSlot $deflateSlot;
+
     /** @var array<string, true> lower-cased sheet names */
     private array $names;
 
@@ -87,8 +90,9 @@ final class XlsxWriter
         }
 
         $this->tempDir = $dir;
-        $this->styles  = new StyleRegistry();
-        $this->names   = array_fill_keys(self::RESERVED_NAMES, true);
+        $this->styles      = new StyleRegistry();
+        $this->names       = array_fill_keys(self::RESERVED_NAMES, true);
+        $this->deflateSlot = new DeflateSlot();
     }
 
     /**
@@ -99,7 +103,7 @@ final class XlsxWriter
     {
         $this->assertOpen();
 
-        $sheet = new XlsxSheet($this->styles, $this->uniqueName($name), $this->tempDir, $this->compression);
+        $sheet = new XlsxSheet($this->styles, $this->uniqueName($name), $this->tempDir, $this->compression, $this->deflateSlot);
 
         $this->sheets[] = $sheet;
 

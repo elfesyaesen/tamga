@@ -20,12 +20,14 @@ use Throwable;
  *
  * Only column widths are kept in memory. `<cols>` / `<sheetViews>` must come
  * BEFORE `<sheetData>`, so the header can only be built when the sheet is
- * closed. The rows are therefore deflated AS THEY ARE WRITTEN, as their own
- * deflate stream ending in a sync flush; on save the header and the footer
- * are deflated as two more streams and the three are joined into one ZIP
- * entry, their CRCs combined. The temporary file holds compressed data and
- * saving only copies it. Stored workbooks (level 0) and 32-bit PHP keep the
- * raw XML and compress (or store) it on save.
+ * closed. Once a sheet's rows outgrow the 64 KB buffer they are therefore
+ * deflated AS THEY ARE WRITTEN, as deflate streams that end in a sync flush;
+ * on save the header and the footer are deflated as two more streams and all
+ * are joined into one ZIP entry, their CRCs combined. The temporary file then
+ * holds compressed data and saving only copies it. Only one sheet of a
+ * workbook holds a deflate context (about 256 KB) at a time: see
+ * `DeflateSlot`. Small sheets, stored workbooks (level 0) and 32-bit PHP
+ * keep the raw XML and compress (or store) it on save.
  *
  * ── CELL VALUES ─────────────────────────────────────────────────────────
  *
@@ -92,8 +94,16 @@ final class XlsxSheet
 
     private readonly string $bodyPath;
 
-    /** Deflates the rows as they are written; null when they are kept raw. */
+    /** The current deflate stream of the rows; null between streams and for raw rows. */
     private ?DeflateContext $deflate = null;
+
+    /** Rows may be deflated as they are written (level > 0, 64-bit PHP). */
+    private readonly bool $canJoin;
+
+    /** The temporary file holds deflated rows: set by the first flush when `$canJoin`. */
+    private bool $compressing = false;
+
+    private readonly DeflateSlot $slot;
 
     private ?HashContext $hash = null;
 
@@ -171,6 +181,7 @@ final class XlsxSheet
         public readonly string $name,
         string $tempDir,
         int $compression = 0,
+        ?DeflateSlot $slot = null,
     ) {
         $path   = @tempnam($tempDir, 'xlsx');
         $handle = $path === false ? false : fopen($path, 'wb');
@@ -183,18 +194,10 @@ final class XlsxSheet
         $this->body         = $handle;
         $this->defaultStyle = Style::default();
         $this->level        = $compression;
+        $this->slot         = $slot ?? new DeflateSlot();
 
         // Joining the deflate streams needs crcCombine(), i.e. 64-bit integers.
-        if ($compression > 0 && PHP_INT_SIZE >= 8) {
-            $deflate = deflate_init(ZLIB_ENCODING_RAW, ['level' => $compression]);
-
-            if ($deflate === false) {
-                throw new RuntimeException('Cannot initialise deflate.');
-            }
-
-            $this->deflate = $deflate;
-            $this->hash    = hash_init('crc32b');
-        }
+        $this->canJoin = $compression > 0 && PHP_INT_SIZE >= 8;
     }
 
     public function __destruct()
@@ -424,23 +427,27 @@ final class XlsxSheet
     {
         $this->assertOpen();
 
-        $hash = $this->hash;
-
-        if ($this->deflate !== null && $hash !== null) {
-            // End the row stream on a byte boundary without a final block, so
-            // that the footer's stream can follow it. A sheet without rows
-            // has an empty row stream, which joins just as well.
+        if ($this->compressing) {
+            // End the last row stream on a byte boundary without a final
+            // block, so that the footer's stream can follow it.
             if ($this->buffer !== '') {
+                $this->openDeflate();
                 $this->put($this->buffer, ZLIB_SYNC_FLUSH);
                 $this->buffer = '';
             }
 
-            $this->bodyCrc = ZipOutput::crc(hash_final($hash, true));
             $this->deflate = null;
+            $this->slot->free($this);
+
+            $hash = $this->hash;
+            $this->bodyCrc = $hash === null ? 0 : ZipOutput::crc(hash_final($hash, true));
             $this->hash    = null;
             $this->joined  = true;
-        } else {
-            $this->flush();
+        } elseif ($this->buffer !== '') {
+            // Never flushed: a small sheet. Its raw XML is compressed on save,
+            // without taking the deflate slot now.
+            $this->put($this->buffer, ZLIB_NO_FLUSH);
+            $this->buffer = '';
         }
 
         $body = $this->body;
@@ -580,6 +587,8 @@ final class XlsxSheet
         $this->body     = null;
         $this->buffer   = '';
         $this->finished = true;
+        $this->deflate  = null;
+        $this->slot->free($this);
 
         if (is_file($this->bodyPath)) {
             @unlink($this->bodyPath);
@@ -619,8 +628,55 @@ final class XlsxSheet
             return;
         }
 
+        if ($this->canJoin) {
+            $this->openDeflate();
+        }
+
         $this->put($this->buffer, ZLIB_NO_FLUSH);
         $this->buffer = '';
+    }
+
+    /** Starts a row stream, taking the workbook's deflate slot. */
+    private function openDeflate(): void
+    {
+        if ($this->deflate !== null) {
+            return;
+        }
+
+        $this->slot->take($this);
+
+        $deflate = deflate_init(ZLIB_ENCODING_RAW, ['level' => $this->level]);
+
+        if ($deflate === false) {
+            throw new RuntimeException('Cannot initialise deflate.');
+        }
+
+        $this->deflate     = $deflate;
+        $this->hash      ??= hash_init('crc32b');
+        $this->compressing = true;
+    }
+
+    /**
+     * Ends the current row stream (sync flush) and frees its context, for
+     * another sheet; the next flush starts a new stream.
+     *
+     * @internal Called by `DeflateSlot`.
+     */
+    public function releaseDeflate(): void
+    {
+        if ($this->deflate === null) {
+            return;
+        }
+
+        // The buffer always holds the last row (see `row()`), and deflate_add()
+        // needs input to flush: an empty sync flush returns nothing.
+        if ($this->buffer === '') {
+            throw new LogicException('Cannot end the row stream of sheet ' . $this->name . ': nothing to flush it with.');
+        }
+
+        $this->put($this->buffer, ZLIB_SYNC_FLUSH);
+        $this->buffer  = '';
+        $this->deflate = null;
     }
 
     private function cell(string $ref, int $c, mixed $value, Style $style): string
@@ -765,7 +821,7 @@ final class XlsxSheet
     {
         // Wall-clock time: 14:30 in Europe/Istanbul is 14:30 in Excel too.
         $wall    = $value->getTimestamp() + $value->getOffset();
-        $micro   = (int) $value->format('u');
+        $micro   = $value->getMicrosecond();
         $hasTime = $micro !== 0 || $wall % self::SECONDS_PER_DAY !== 0;
         $serial  = ($wall + $micro / 1_000_000) / self::SECONDS_PER_DAY + self::UNIX_EPOCH_SERIAL;
 
