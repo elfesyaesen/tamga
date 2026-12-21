@@ -37,7 +37,8 @@ use RuntimeException;
  * The ZIP container is written by Tamga itself and each sheet is compressed
  * WHILE it is copied from its row file: no sheet XML file, no temporary
  * archive, and `writeTo()` streams straight to the client. The deflate level
- * is 6 (zlib's default) unless told otherwise: 1 for speed, 9 for size, 0 to
+ * is 1 (fastest; about a third faster than zlib's default 6 for roughly a
+ * quarter larger files) unless told otherwise: 6 or 9 for smaller files, 0 to
  * store without compression. A sheet of 4 GiB or more, or a workbook that
  * large, is written as ZIP64 (64-bit PHP); smaller files stay plain ZIP.
  * ─────────────────────────────────────────────────────────────────────────
@@ -46,7 +47,7 @@ final class XlsxWriter
 {
     public const MAX_SHEET_NAME = 31;
 
-    public const DEFAULT_COMPRESSION = 6;
+    public const DEFAULT_COMPRESSION = 1;
 
     /** Sheet names Excel reserves for itself (case-insensitive). */
     private const RESERVED_NAMES = ['history'];

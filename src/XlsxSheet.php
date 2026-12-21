@@ -11,6 +11,7 @@ use LogicException;
 use OverflowException;
 use RuntimeException;
 use Stringable;
+use Throwable;
 
 /**
  * A worksheet — streams its rows to a temporary file.
@@ -123,6 +124,12 @@ final class XlsxSheet
     /** @var array<string, int> display width of a date, by `Style::$key` */
     private array $dateWidths = [];
 
+    /** @var array<string, int> `cellXfs` index by `Style::$key`: no registry call per cell */
+    private array $styleIds = [];
+
+    /** @var array<string, string> ` s="3"` (or '') by `Style::$key` */
+    private array $styleAttrs = [];
+
     private int $freezeRows = 0;
 
     private int $freezeColumns = 0;
@@ -178,10 +185,15 @@ final class XlsxSheet
         $rowStyle     = $style instanceof Style ? $style : $this->defaultStyle;
         $columnStyles = is_array($style) ? $style : [];
         $xml          = '';
+        $rs           = (string) $r;   // string concat is faster than int concat per cell
         $last         = -1;
         $c            = -1;
-        $widths       = [];
-        $numbers      = [];
+
+        // Widths and number magnitudes are updated in place. These copies
+        // cost nothing unless a cell changes them, and restore them when the
+        // row fails, so that a row stays all or nothing.
+        $widthsBefore  = $this->widths;
+        $numbersBefore = $this->numbers;
 
         // Shortest round-trip float output needs `serialize_precision = -1`;
         // the 17 found in old php.ini files turns 0.1 into 0.10000000000000001.
@@ -209,30 +221,53 @@ final class XlsxSheet
                     continue;
                 }
 
-                $piece = $this->cell(($this->letters[$c] ??= XlsxWriter::columnLetter($c)) . $r, $c, $value, $cellStyle, $widths, $numbers);
+                $ref = ($this->letters[$c] ??= XlsxWriter::columnLetter($c)) . $rs;
+
+                // The two most common values go straight to their writer.
+                if (is_string($value)) {
+                    $piece = $this->text($ref, $c, $value, $cellStyle);
+                } elseif (is_int($value) && $value <= self::MAX_EXACT_INTEGER && $value >= -self::MAX_EXACT_INTEGER) {
+                    if ($cellStyle->kind === FormatKind::General) {
+                        // Inlined: plain integers are the most common number cell.
+                        $text = (string) $value;
+                        if (strlen($text) > ($this->widths[$c] ?? 0)) {
+                            $this->widths[$c] = strlen($text);
+                        }
+                        $piece = '<c r="' . $ref . '"' . ($this->styleAttrs[$cellStyle->key] ??= $this->styleAttr($cellStyle)) . '><v>' . $text . '</v></c>';
+                    } else {
+                        $piece = $this->number($ref, $c, $value, (string) $value, $cellStyle);
+                    }
+                } else {
+                    $piece = $this->cell($ref, $c, $value, $cellStyle);
+                }
 
                 if ($piece !== '') {
                     $xml  .= $piece;
                     $last  = $c;
                 }
             }
+
+            if ($xml !== '') {
+                $xml = '<row r="' . $r . '">' . $xml . '</row>';
+
+                // 32-bit PHP cannot write ZIP64: fail at the row that crosses the
+                // limit, not minutes later when the workbook is saved.
+                if (PHP_INT_SIZE < 8 && $this->bytes + strlen($xml) > self::MAX_SHEET_BYTES) {
+                    throw new OverflowException(sprintf(
+                        'Sheet "%s" would exceed 4 GiB of XML at row %d, which needs ZIP64 and 64-bit PHP. Split the data across sheets or workbooks.',
+                        $this->name,
+                        $r,
+                    ));
+                }
+            }
+        } catch (Throwable $e) {
+            $this->widths  = $widthsBefore;
+            $this->numbers = $numbersBefore;
+
+            throw $e;
         } finally {
             if ($swap) {
                 ini_set('serialize_precision', (string) $precision);
-            }
-        }
-
-        if ($xml !== '') {
-            $xml = '<row r="' . $r . '">' . $xml . '</row>';
-
-            // 32-bit PHP cannot write ZIP64: fail at the row that crosses the
-            // limit, not minutes later when the workbook is saved.
-            if (PHP_INT_SIZE < 8 && $this->bytes + strlen($xml) > self::MAX_SHEET_BYTES) {
-                throw new OverflowException(sprintf(
-                    'Sheet "%s" would exceed 4 GiB of XML at row %d, which needs ZIP64 and 64-bit PHP. Split the data across sheets or workbooks.',
-                    $this->name,
-                    $r,
-                ));
             }
         }
 
@@ -247,20 +282,6 @@ final class XlsxSheet
 
         if (strlen($this->buffer) >= self::BUFFER_SIZE) {
             $this->flush();
-        }
-
-        foreach ($widths as $col => $width) {
-            $this->widths[$col] = $width;
-        }
-
-        foreach ($numbers as $col => $byStyle) {
-            foreach ($byStyle as $id => $slots) {
-                foreach ($slots as $slot => $magnitude) {
-                    if ($magnitude > ($this->numbers[$col][$id][$slot] ?? -1.0)) {
-                        $this->numbers[$col][$id][$slot] = $magnitude;
-                    }
-                }
-            }
         }
 
         if ($last > $this->lastColumn) {
@@ -483,22 +504,18 @@ final class XlsxSheet
         $this->buffer = '';
     }
 
-    /**
-     * @param array<int, int>                         $widths  this row's new column widths
-     * @param array<int, array<int, array<int, float>>> $numbers this row's new number magnitudes
-     */
-    private function cell(string $ref, int $c, mixed $value, Style $style, array &$widths, array &$numbers): string
+    private function cell(string $ref, int $c, mixed $value, Style $style): string
     {
         if (is_string($value)) {
-            return $this->text($ref, $c, $value, $style, $widths);
+            return $this->text($ref, $c, $value, $style);
         }
 
         if (is_int($value)) {
             if ($value > self::MAX_EXACT_INTEGER || $value < -self::MAX_EXACT_INTEGER) {
-                return $this->text($ref, $c, (string) $value, $style, $widths);
+                return $this->text($ref, $c, (string) $value, $style);
             }
 
-            return $this->number($ref, $c, $value, (string) $value, $style, $widths, $numbers);
+            return $this->number($ref, $c, $value, (string) $value, $style);
         }
 
         if (is_float($value)) {
@@ -506,36 +523,33 @@ final class XlsxSheet
                 return '';
             }
 
-            return $this->number($ref, $c, $value, json_encode($value, JSON_THROW_ON_ERROR), $style, $widths, $numbers);
+            return $this->number($ref, $c, $value, self::decimal($value), $style);
         }
 
         if (is_bool($value)) {
-            if (self::BOOL_WIDTH > ($widths[$c] ?? $this->widths[$c] ?? 0)) {
-                $widths[$c] = self::BOOL_WIDTH;
+            if (self::BOOL_WIDTH > ($this->widths[$c] ?? 0)) {
+                $this->widths[$c] = self::BOOL_WIDTH;
             }
 
-            return '<c r="' . $ref . '"' . $this->styleAttr($style) . ' t="b"><v>' . ($value ? '1' : '0') . '</v></c>';
+            return '<c r="' . $ref . '"' . ($this->styleAttrs[$style->key] ??= $this->styleAttr($style)) . ' t="b"><v>' . ($value ? '1' : '0') . '</v></c>';
         }
 
         if ($value instanceof DateTimeInterface) {
-            return $this->date($ref, $c, $value, $style, $widths);
+            return $this->date($ref, $c, $value, $style);
         }
 
         if ($value instanceof BackedEnum) {
-            return $this->cell($ref, $c, $value->value, $style, $widths, $numbers);
+            return $this->cell($ref, $c, $value->value, $style);
         }
 
         if ($value instanceof Stringable) {
-            return $this->text($ref, $c, (string) $value, $style, $widths);
+            return $this->text($ref, $c, (string) $value, $style);
         }
 
         throw new InvalidArgumentException(sprintf('Unsupported cell value at %s: %s', $ref, get_debug_type($value)));
     }
 
-    /**
-     * @param array<int, int> $widths
-     */
-    private function text(string $ref, int $c, string $value, Style $style, array &$widths): string
+    private function text(string $ref, int $c, string $value, Style $style): string
     {
         if ($value === '') {
             return '';
@@ -555,7 +569,9 @@ final class XlsxSheet
                 $value = str_replace(["\r\n", "\r"], "\n", $value);
             }
 
-            $value = Text::truncate($value, self::MAX_CELL_TEXT);
+            if (strlen($value) > self::MAX_CELL_TEXT) {   // bytes ≥ UTF-16 units: shorter text always fits
+                $value = Text::truncate($value, self::MAX_CELL_TEXT);
+            }
 
             if ($value === '') {
                 return '';
@@ -575,45 +591,47 @@ final class XlsxSheet
             }
         }
 
-        if ($width > ($widths[$c] ?? $this->widths[$c] ?? 0)) {
-            $widths[$c] = $width;
+        if ($width > ($this->widths[$c] ?? 0)) {
+            $this->widths[$c] = $width;
         }
 
-        return '<c r="' . $ref . '"' . $this->styleAttr($style, $wrap) . ' t="inlineStr"><is><t xml:space="preserve">'
-            . htmlspecialchars($value, ENT_XML1 | ENT_NOQUOTES, 'UTF-8')
-            . '</t></is></c>';
+        // Escaping is only needed for < > &, and xml:space="preserve" only for
+        // whitespace at either end (readers trim it otherwise) — like Excel.
+        // Both cost per cell; the attribute also costs 21 bytes to compress.
+        if (strpbrk($value, '<>&') !== false) {
+            $value = htmlspecialchars($value, ENT_XML1 | ENT_NOQUOTES, 'UTF-8');
+        }
+
+        $attr = $wrap ? $this->styleAttr($style, true) : ($this->styleAttrs[$style->key] ??= $this->styleAttr($style));
+
+        return '<c r="' . $ref . '"' . $attr
+            . (ctype_space($value[0]) || ctype_space($value[-1]) ? ' t="inlineStr"><is><t xml:space="preserve">' : ' t="inlineStr"><is><t>')
+            . $value . '</t></is></c>';
     }
 
-    /**
-     * @param array<int, int>                         $widths
-     * @param array<int, array<int, array<int, float>>> $numbers
-     */
-    private function number(string $ref, int $c, int|float $value, string $text, Style $style, array &$widths, array &$numbers): string
+    private function number(string $ref, int $c, int|float $value, string $text, Style $style): string
     {
-        $id = $this->styles->id($style);
+        $id = $this->styleIds[$style->key] ??= $this->styles->id($style);
 
         if ($style->kind === FormatKind::General) {
             $width = strlen($text);
 
-            if ($width > ($widths[$c] ?? $this->widths[$c] ?? 0)) {
-                $widths[$c] = $width;
+            if ($width > ($this->widths[$c] ?? 0)) {
+                $this->widths[$c] = $width;
             }
         } else {
             $slot      = $value < 0 ? 1 : 0;
             $magnitude = abs((float) $value);
 
-            if ($magnitude > ($numbers[$c][$id][$slot] ?? $this->numbers[$c][$id][$slot] ?? -1.0)) {
-                $numbers[$c][$id][$slot] = $magnitude;
+            if ($magnitude > ($this->numbers[$c][$id][$slot] ?? -1.0)) {
+                $this->numbers[$c][$id][$slot] = $magnitude;
             }
         }
 
         return '<c r="' . $ref . '"' . ($id === 0 ? '' : ' s="' . $id . '"') . '><v>' . $text . '</v></c>';
     }
 
-    /**
-     * @param array<int, int> $widths
-     */
-    private function date(string $ref, int $c, DateTimeInterface $value, Style $style, array &$widths): string
+    private function date(string $ref, int $c, DateTimeInterface $value, Style $style): string
     {
         // Wall-clock time: 14:30 in Europe/Istanbul is 14:30 in Excel too.
         $wall    = $value->getTimestamp() + $value->getOffset();
@@ -622,7 +640,7 @@ final class XlsxSheet
         $serial  = ($wall + $micro / 1_000_000) / self::SECONDS_PER_DAY + self::UNIX_EPOCH_SERIAL;
 
         if ($serial < self::MIN_DATE_SERIAL || $serial >= self::MAX_DATE_SERIAL + 1) {
-            return $this->text($ref, $c, $value->format($hasTime ? 'Y-m-d H:i:s' : 'Y-m-d'), $style, $widths);
+            return $this->text($ref, $c, $value->format($hasTime ? 'Y-m-d H:i:s' : 'Y-m-d'), $style);
         }
 
         // A date style or an explicit custom format (`Style::format('dd.mm.yyyy')`)
@@ -633,16 +651,33 @@ final class XlsxSheet
         }
 
         $text = $hasTime
-            ? json_encode(round($serial, 10), JSON_THROW_ON_ERROR)
+            ? self::decimal(round($serial, 10))
             : (string) (intdiv($wall, self::SECONDS_PER_DAY) + self::UNIX_EPOCH_SERIAL);
 
         $width = $this->dateWidths[$style->key] ??= $style->displayWidth(0);
 
-        if ($width > ($widths[$c] ?? $this->widths[$c] ?? 0)) {
-            $widths[$c] = $width;
+        if ($width > ($this->widths[$c] ?? 0)) {
+            $this->widths[$c] = $width;
         }
 
-        return '<c r="' . $ref . '"' . $this->styleAttr($style) . '><v>' . $text . '</v></c>';
+        return '<c r="' . $ref . '"' . ($this->styleAttrs[$style->key] ??= $this->styleAttr($style)) . '><v>' . $text . '</v></c>';
+    }
+
+    /**
+     * Shortest exact text for a finite float. `json_encode` gives that but is
+     * slow (~320 ns); `(string)` is twice as fast and exact for most values,
+     * so it is used whenever it reads back as the same float.
+     */
+    private static function decimal(float $value): string
+    {
+        // Whole numbers — most amounts in practice — are exact as integers.
+        if ($value > -1e15 && $value < 1e15 && $value == (int) $value) {
+            return (string) (int) $value;
+        }
+
+        $text = (string) $value;   // `precision` digits (14 by default)
+
+        return (float) $text === $value ? $text : json_encode($value, JSON_THROW_ON_ERROR);
     }
 
     private function styleAttr(Style $style, bool $wrap = false): string

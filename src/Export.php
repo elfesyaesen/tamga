@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tamga;
 
+use ArrayAccess;
 use Closure;
 use LogicException;
 
@@ -137,13 +138,49 @@ final class Export
             $sheet->autoFilter($headerRow);
         }
 
+        // Per column: its reader, or the key it reads. Kept in plain arrays so
+        // that the common case — a key that is set — needs no method call.
+        $readers = [];
+        $keys    = [];
+
+        foreach ($this->columns as $i => $column) {
+            if ($column->value instanceof Closure) {
+                $readers[$i] = $column->value;
+            } else {
+                $keys[$i] = $column->value;
+            }
+        }
+
         $count = 0;
 
         foreach ($this->rows as $key => $row) {
             $cells = [];
 
-            foreach ($this->columns as $column) {
-                $cells[] = $column->read($row, $key);
+            // `$data` is checked, `$row` (still typed TRow) is passed on.
+            if (is_array($data = $row)) {
+                foreach ($this->columns as $i => $column) {
+                    $k = $keys[$i] ?? null;
+
+                    $cells[] = match (true) {
+                        isset($readers[$i])             => $readers[$i]($row, $key),
+                        $k !== null && isset($data[$k]) => $data[$k],
+                        default                         => $column->read($row, $key),   // null or missing
+                    };
+                }
+            } elseif (is_object($data) && !$data instanceof ArrayAccess) {
+                foreach ($this->columns as $i => $column) {
+                    $k = $keys[$i] ?? null;
+
+                    $cells[] = match (true) {
+                        isset($readers[$i])                => $readers[$i]($row, $key),
+                        $k !== null && isset($data->{$k})  => $data->{$k},
+                        default                           => $column->read($row, $key),
+                    };
+                }
+            } else {
+                foreach ($this->columns as $column) {
+                    $cells[] = $column->read($row, $key);
+                }
             }
 
             // Column styles go to the row as an array: no Cell per value.
