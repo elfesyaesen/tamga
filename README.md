@@ -1,12 +1,14 @@
 # Tamga
 
-**Fast, streaming, dependency-free XLSX writer for PHP.**
+**Fast, lightweight PHP library to export data to Excel (XLSX): a streaming, dependency-free spreadsheet writer.**
 
-Tamga turns any iterable (an array, a generator, a database cursor) into a clean Excel workbook. Rows stream to disk as they are written, so memory stays flat whether you export a hundred rows or a million.
+Tamga exports PHP data to Excel: it turns any iterable (an array, a generator, a database cursor) into a clean `.xlsx` workbook. Rows stream to disk as they are written, so memory stays flat whether you export a hundred rows or a million.
 
 > *Tamga*: the seal old Turkic tribes stamped on what was theirs.
 
 [Türkçe](README.tr.md)
+
+A lightweight alternative to PhpSpreadsheet when all you need is to write large Excel files quickly.
 
 ## Features
 

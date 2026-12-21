@@ -1,6 +1,6 @@
 {
     "name": "tamga/excel",
-    "description": "Fast, streaming, dependency-free XLSX writer for PHP with a typed, schema-first export API.",
+    "description": "Fast, lightweight PHP library to export data to Excel (XLSX) spreadsheets: a streaming writer for millions of rows with constant memory and no dependencies.",
     "type": "library",
     "license": "MIT",
     "homepage": "https://github.com/elfesyaesen/tamga",
@@ -17,7 +17,18 @@
         "streaming",
         "ooxml",
         "office-open-xml",
-        "report"
+        "report",
+        "php-excel",
+        "xlsx-writer",
+        "excel-export",
+        "phpspreadsheet-alternative",
+        "excel-writer",
+        "xlsxwriter",
+        "phpexcel",
+        "library",
+        "lightweight",
+        "fast",
+        "memory-efficient"
     ],
     "require": {
         "php": "^8.4",

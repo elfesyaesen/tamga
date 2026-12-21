@@ -1,12 +1,14 @@
 # Tamga
 
-**PHP için hızlı, akışlı ve bağımlılıksız XLSX yazıcısı.**
+**Verileri Excel'e (XLSX) aktarmak için hızlı ve hafif PHP kütüphanesi: akışlı, bağımlılıksız bir tablo yazıcısı.**
 
-Tamga, herhangi bir iterable'ı (dizi, generator, veritabanı imleci) düzgün bir Excel çalışma kitabına dönüştürür. Satırlar yazıldıkça diske akar; bu yüzden yüz satır da yazsanız bir milyon satır da, bellek kullanımı sabit kalır.
+Tamga, PHP verilerini Excel'e aktarır: herhangi bir iterable'ı (dizi, generator, veritabanı imleci) düzgün bir `.xlsx` çalışma kitabına dönüştürür. Satırlar yazıldıkça diske akar; bu yüzden yüz satır da yazsanız bir milyon satır da, bellek kullanımı sabit kalır.
 
 > *Tamga*: Eski Türk boylarının kendilerine ait olana vurduğu mühür.
 
 [English](README.md)
+
+Tek ihtiyacınız büyük Excel dosyalarını hızlıca yazmaksa, PhpSpreadsheet'e hafif bir alternatif.
 
 ## Özellikler
 
