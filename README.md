@@ -112,8 +112,11 @@ $book->writeTo(fopen('php://output', 'wb'));
 | `Style::date()` | 15.01.2026 or 1/15/2026, following the reader's locale |
 | `Style::dateTime()` | 15.01.2026 14:30 |
 | `Style::date('yyyy-mm-dd')` | 2026-01-15 |
+| `Style::format('#,##0.00 "₺"')` | 1,234.50 ₺ |
+| `Style::format('00000')` | 00042 |
+| `Style::format('#,##0.00;[Red]-#,##0.00')` | negative numbers in red |
 
-Styles are immutable and can be combined: `Style::number(2)->withBold()`. A style applies to a whole row, to columns by index (`[2 => Style::number(2)]`) or to a single `Cell`.
+`Style::format()` takes any Excel number format code; put text and currency symbols in double quotes. Styles are immutable and can be combined: `Style::number(2)->withBold()`. A style applies to a whole row, to columns by index (`[2 => Style::number(2)]`) or to a single `Cell`.
 
 ## Good to know
 

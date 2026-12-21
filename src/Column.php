@@ -63,13 +63,38 @@ final readonly class Column
                 return $row->{$property};
             }
 
-            throw new InvalidArgumentException(sprintf(
-                $row instanceof ArrayAccess ? 'Row has no key or property "%s" (column "%s").' : 'Object has no property "%s" (column "%s").',
-                $property,
-                $this->header,
-            ));
+            if ($row instanceof ArrayAccess) {
+                return $this->offsetOrFail($row, $name);
+            }
+
+            throw new InvalidArgumentException(sprintf('Object has no property "%s" (column "%s").', $property, $this->header));
         }
 
         throw new InvalidArgumentException(sprintf('A row must be an array or an object, %s given (column "%s").', get_debug_type($row), $this->header));
+    }
+
+    /**
+     * Many `ArrayAccess` classes (Eloquent models, Laravel collections …)
+     * implement `offsetExists()` with `isset()`, so it is false for a key
+     * whose value is null as well as for a missing key. Read the offset
+     * anyway: a null value becomes an empty cell. For a missing key such
+     * classes raise a warning ("Undefined array key"), which is turned into
+     * the usual error naming the column.
+     *
+     * @param ArrayAccess<mixed, mixed> $row
+     */
+    private function offsetOrFail(ArrayAccess $row, string|int $name): mixed
+    {
+        $header = $this->header;
+
+        set_error_handler(static function () use ($name, $header): never {
+            throw new InvalidArgumentException(sprintf('Row has no key or property "%s" (column "%s").', $name, $header));
+        }, E_WARNING | E_NOTICE);
+
+        try {
+            return $row->offsetGet($name);
+        } finally {
+            restore_error_handler();
+        }
     }
 }

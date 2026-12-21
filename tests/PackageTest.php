@@ -191,7 +191,9 @@ final class PackageTest extends TestCase
         }
 
         $book = $this->book();
-        $book->addSheet('S')->row(['Fund', 'Price'])->row(['ABC', new Cell(5.22452, Style::number(6))]);
+        $book->addSheet('S')
+            ->row(['Fund', 'Price', 'Total', 'Code'])
+            ->row(['ABC', new Cell(5.22452, Style::number(6)), new Cell(1234.5, Style::format('#,##0.00 "₺"')), new Cell(42, Style::format('00000'))]);
         $file = $this->save($book);
         $dir  = dirname($file);
 
@@ -206,6 +208,8 @@ final class PackageTest extends TestCase
         self::assertSame(0, $code, implode("\n", $output));
         $csv = (string) file_get_contents($dir . '/book.csv');
         self::assertStringContainsString('ABC,5.224520', $csv, 'The number format (6 decimals) was not applied.');
+        self::assertStringContainsString('1,234.50 ₺', $csv, 'The custom currency format was not applied.');
+        self::assertStringContainsString('00042', $csv, 'The custom leading-zeros format was not applied.');
     }
 
     private static function findSoffice(): ?string

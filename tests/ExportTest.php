@@ -176,6 +176,76 @@ final class ExportTest extends TestCase
         Export::of([new ArrayObject(['name' => 'x'])])->column('Price', 'price')->writeTo($this->book()->addSheet('S'));
     }
 
+    /**
+     * Like Eloquent models and Laravel collections: `offsetExists()` uses
+     * `isset()`, so it is false for null values too.
+     *
+     * @param array<string, mixed> $data
+     * @return ArrayAccess<string, mixed>
+     */
+    private static function issetRow(array $data): ArrayAccess
+    {
+        return new class ($data) implements ArrayAccess {
+            /** @param array<string, mixed> $data */
+            public function __construct(private array $data)
+            {
+            }
+
+            public function offsetExists(mixed $offset): bool
+            {
+                return is_string($offset) && isset($this->data[$offset]);
+            }
+
+            public function offsetGet(mixed $offset): mixed
+            {
+                return is_string($offset) ? $this->data[$offset] : null;   // a missing key warns, like an array
+            }
+
+            public function offsetSet(mixed $offset, mixed $value): void
+            {
+            }
+
+            public function offsetUnset(mixed $offset): void
+            {
+            }
+        };
+    }
+
+    public function testIssetStyleArrayAccessNullValueIsEmptyCell(): void
+    {
+        $book  = $this->book();
+        $sheet = $book->addSheet('S');
+
+        Export::of([self::issetRow(['code' => 'ABC', 'note' => null])])
+            ->column('Code', 'code')
+            ->column('Note', 'note')
+            ->writeTo($sheet);
+
+        $xp = $this->sheetXml($this->save($book));
+        self::assertSame('ABC', $this->mustCell($xp, 'A2')->textContent);
+        self::assertNull($this->cell($xp, 'B2'), 'a null value is an empty cell, not a missing key');
+    }
+
+    public function testIssetStyleArrayAccessMissingKeyStillNamesColumn(): void
+    {
+        $handler = static fn (): bool => false;
+        set_error_handler($handler);
+
+        try {
+            Export::of([self::issetRow(['code' => 'ABC'])])
+                ->column('Price', 'price')
+                ->writeTo($this->book()->addSheet('S'));
+            self::fail('A missing key must not pass silently');
+        } catch (InvalidArgumentException $e) {
+            self::assertSame('Row has no key or property "price" (column "Price").', $e->getMessage());
+        } finally {
+            // The temporary error handler is gone again: ours is the current one.
+            self::assertSame($handler, set_error_handler(null));
+            restore_error_handler();
+            restore_error_handler();
+        }
+    }
+
     public function testUnsupportedValueWithStyleGivesClearError(): void
     {
         $this->expectException(InvalidArgumentException::class);

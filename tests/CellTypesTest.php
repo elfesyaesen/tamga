@@ -214,6 +214,30 @@ final class CellTypesTest extends TestCase
         self::assertNull($this->formatOf($file, $this->mustCell($xp, 'D1')), 'null means default');
     }
 
+    public function testCustomFormats(): void
+    {
+        [$file, $xp] = $this->writeRow([
+            new Cell(1234.5, Style::format('#,##0.00 "₺"')),
+            new Cell(42, Style::format('00000')->withBold()),
+            new Cell(new DateTimeImmutable('2026-01-15 14:30'), Style::format('dd.mm.yyyy')),
+            new Cell(2.5, Style::format('#,##0.00')),
+            new Cell(3.5, Style::number(2)),
+        ]);
+
+        self::assertSame('#,##0.00 "₺"', $this->formatOf($file, $this->mustCell($xp, 'A1')));
+        self::assertSame('1234.5', $this->mustCell($xp, 'A1')->textContent, 'the value itself is unchanged');
+        self::assertSame('00000', $this->formatOf($file, $this->mustCell($xp, 'B1')));
+        self::assertTrue($this->isBold($file, $this->mustCell($xp, 'B1')));
+
+        // An explicit custom format is kept for a date (no regional date instead).
+        self::assertSame('dd.mm.yyyy', $this->formatOf($file, $this->mustCell($xp, 'C1')));
+        self::assertSame('46037.6041666667', $this->mustCell($xp, 'C1')->textContent);
+
+        // The same code is one entry in styles.xml, whichever factory made it.
+        self::assertSame($this->mustCell($xp, 'D1')->getAttribute('s'), $this->mustCell($xp, 'E1')->getAttribute('s'));
+        self::assertSame(1, substr_count($this->part($file, 'xl/styles.xml'), 'formatCode="#,##0.00"'));
+    }
+
     public function testTextWithLineBreaksWraps(): void
     {
         [$file, $xp] = $this->writeRow([

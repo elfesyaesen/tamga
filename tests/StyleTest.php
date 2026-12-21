@@ -28,6 +28,9 @@ final class StyleTest extends TestCase
         yield 'fixed date-time'    => [Style::dateTime('dd.mm.yyyy hh:mm'), 'dd.mm.yyyy hh:mm', null];
         yield 'decimals capped'    => [Style::number(99), '#,##0.' . str_repeat('0', Style::MAX_DECIMALS), null];
         yield 'negative → 0'       => [Style::percent(-3), '0%', null];
+        yield 'custom currency'    => [Style::format('#,##0.00 "₺"'), '#,##0.00 "₺"', null];
+        yield 'custom zeros'       => [Style::format('00000'), '00000', null];
+        yield 'custom sections'    => [Style::format('#,##0.00;[Red]-#,##0.00'), '#,##0.00;[Red]-#,##0.00', null];
     }
 
     #[DataProvider('formats')]
@@ -65,6 +68,65 @@ final class StyleTest extends TestCase
     {
         $this->expectException(InvalidArgumentException::class);
         Style::date('');
+    }
+
+    /** @return iterable<string, array{string, int|float, string}> */
+    public static function customWidths(): iterable
+    {
+        yield 'quoted currency'     => ['#,##0.00 "₺"', 1234.5, '1,234.50 ₺'];
+        yield 'bare currency'       => ['#,##0.00 ₺', 1234.5, '1,234.50 ₺'];
+        yield 'escaped currency'    => ['#,##0.00 \\₺', 1234.5, '1,234.50 ₺'];
+        yield 'locale currency'     => ['[$€-407] #,##0.00', 1234.5, '€ 1,234.50'];
+        yield 'leading zeros'       => ['00000', 42, '00042'];
+        yield 'red negative'        => ['#,##0.00;[Red]-#,##0.00', -1234.5, '-1,234.50'];
+        yield 'one section, minus'  => ['#,##0.00', -1234.5, '-1,234.50'];
+        yield 'percent'             => ['0.0%', 0.0715, '7.2%'];
+        yield 'thousands scaling'   => ['#,##0,"K"', 1234567, '1,235K'];
+        yield 'padding'             => ['_(#,##0_)', 1234, ' 1,234 '];
+        yield 'date code'           => ['dd.mm.yyyy', 46037, '15.01.2026'];
+    }
+
+    #[DataProvider('customWidths')]
+    public function testCustomFormatDisplayWidth(string $code, int|float $value, string $shown): void
+    {
+        self::assertSame(mb_strlen($shown, 'UTF-8'), Style::format($code)->displayWidth($value));
+    }
+
+    /** @return iterable<string, array{string, string}> */
+    public static function invalidCodes(): iterable
+    {
+        yield 'empty'            => ['', '1–255 bytes'];
+        yield 'too long'         => [str_repeat('0', 256), '1–255 bytes'];
+        yield 'control char'     => ["0\n0", 'control characters'];
+        yield 'broken UTF-8'     => ["0\xFF", 'valid UTF-8'];
+        yield 'unclosed quote'   => ['0 "TL', 'Unclosed quote'];
+        yield 'unclosed bracket' => ['[Red0', 'Unclosed bracket'];
+        yield 'five sections'    => ['0;0;0;@;0', 'at most 4 sections'];
+    }
+
+    #[DataProvider('invalidCodes')]
+    public function testInvalidCustomFormatRejected(string $code, string $message): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage($message);
+
+        Style::format($code);
+    }
+
+    public function testCustomFormatSectionsIgnoreSemicolonsInQuotesAndBrackets(): void
+    {
+        self::assertSame('0;"a;b";[>1;]0;@', Style::format('0;"a;b";[>1;]0;@')->formatCode());
+    }
+
+    public function testCustomFormatIsImmutableAndSharesEntries(): void
+    {
+        $plain = Style::format('#,##0.00 "₺"');
+        $bold  = $plain->withBold();
+
+        self::assertSame(FormatKind::Custom, $bold->kind);
+        self::assertSame($plain->formatCode(), $bold->formatCode());
+        self::assertNotSame($plain->key, $bold->key);
+        self::assertSame(Style::number(2)->key, Style::format('#,##0.00')->key, 'the same code is the same entry');
     }
 
     public function testDisplayWidth(): void

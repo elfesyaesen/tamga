@@ -112,8 +112,11 @@ $book->writeTo(fopen('php://output', 'wb'));
 | `Style::date()` | Okuyanın bölge ayarına göre 15.01.2026 ya da 1/15/2026 |
 | `Style::dateTime()` | 15.01.2026 14:30 |
 | `Style::date('yyyy-mm-dd')` | 2026-01-15 |
+| `Style::format('#,##0.00 "₺"')` | 1.234,50 ₺ |
+| `Style::format('00000')` | 00042 |
+| `Style::format('#,##0.00;[Red]-#,##0.00')` | negatif sayılar kırmızı |
 
-Ondalık ve binlik ayırıcılar dosyaya yazılmaz; Excel bunları okuyanın bölge ayarına göre gösterir. Stiller değiştirilemez (immutable) ve birleştirilebilir: `Style::number(2)->withBold()`. Bir stil tüm satıra, sıra numarasıyla sütunlara (`[2 => Style::number(2)]`) ya da tek bir `Cell`'e uygulanabilir.
+Ondalık ve binlik ayırıcılar dosyaya yazılmaz; Excel bunları okuyanın bölge ayarına göre gösterir. `Style::format()` herhangi bir Excel sayı biçimi kodunu kabul eder; metinleri ve para birimi sembollerini çift tırnak içine alın. Stiller değiştirilemez (immutable) ve birleştirilebilir: `Style::number(2)->withBold()`. Bir stil tüm satıra, sıra numarasıyla sütunlara (`[2 => Style::number(2)]`) ya da tek bir `Cell`'e uygulanabilir.
 
 ## Bilmekte fayda var
 

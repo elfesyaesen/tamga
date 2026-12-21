@@ -20,4 +20,7 @@ enum FormatKind
 
     /** Date / date-time. */
     case Date;
+
+    /** Any Excel format code given to `Style::format()`. */
+    case Custom;
 }

@@ -29,8 +29,9 @@ use Stringable;
  *                      would round it
  *   float              number; NaN/INF become an empty cell
  *   bool               boolean (`t="b"`) — TRUE / FALSE
- *   DateTimeInterface  Excel serial number + date format (without a style:
- *                      regional short date, plus time when there is one);
+ *   DateTimeInterface  Excel serial number + date format (without a date or
+ *                      custom style: regional short date, plus time when
+ *                      there is one);
  *                      the wall-clock time is written, time zones are not
  *                      converted; before 1900-03-01 / after 9999 it is text
  *   BackedEnum         `->value`
@@ -117,6 +118,9 @@ final class XlsxSheet
 
     /** @var array<string, Style> automatic date styles, by "date|bold" */
     private array $dateStyles = [];
+
+    /** @var array<string, int> display width of a date, by `Style::$key` */
+    private array $dateWidths = [];
 
     private int $freezeRows = 0;
 
@@ -615,7 +619,9 @@ final class XlsxSheet
             return $this->text($ref, $c, $value->format($hasTime ? 'Y-m-d H:i:s' : 'Y-m-d'), $style, $widths);
         }
 
-        if (!$style->isDate()) {
+        // A date style or an explicit custom format (`Style::format('dd.mm.yyyy')`)
+        // is kept; any other style gets the regional date format.
+        if (!$style->isDate() && $style->kind !== FormatKind::Custom) {
             $key   = ($hasTime ? 't' : 'd') . ($style->bold ? 'b' : '');
             $style = $this->dateStyles[$key] ??= ($hasTime ? Style::dateTime() : Style::date())->withBold($style->bold);
         }
@@ -624,7 +630,7 @@ final class XlsxSheet
             ? json_encode(round($serial, 10), JSON_THROW_ON_ERROR)
             : (string) (intdiv($wall, self::SECONDS_PER_DAY) + self::UNIX_EPOCH_SERIAL);
 
-        $width = $style->displayWidth(0);
+        $width = $this->dateWidths[$style->key] ??= $style->displayWidth(0);
 
         if ($width > ($widths[$c] ?? $this->widths[$c] ?? 0)) {
             $widths[$c] = $width;
