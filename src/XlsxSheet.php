@@ -54,9 +54,10 @@ final class XlsxSheet
     private const BOOL_WIDTH     = 6;
 
     /**
-     * The most row XML one sheet may hold. A ZIP entry without ZIP64 is at
-     * most 4 GiB; 2 MiB stay free for the sheet's header and footer (`<cols>`
-     * for every column is about 1 MiB).
+     * The most row XML one sheet may hold on 32-bit PHP, which cannot write
+     * ZIP64. 2 MiB stay free for the sheet's header and footer (`<cols>` for
+     * every column is about 1 MiB). 64-bit PHP has no such limit: larger
+     * sheets are written as ZIP64.
      */
     public const MAX_SHEET_BYTES = 0xFFFF_FFFF - 2 * 1_048_576;
 
@@ -224,11 +225,11 @@ final class XlsxSheet
         if ($xml !== '') {
             $xml = '<row r="' . $r . '">' . $xml . '</row>';
 
-            // Fail at the row that crosses the limit, not minutes later when
-            // the workbook is saved.
-            if ($this->bytes + strlen($xml) > self::MAX_SHEET_BYTES) {
+            // 32-bit PHP cannot write ZIP64: fail at the row that crosses the
+            // limit, not minutes later when the workbook is saved.
+            if (PHP_INT_SIZE < 8 && $this->bytes + strlen($xml) > self::MAX_SHEET_BYTES) {
                 throw new OverflowException(sprintf(
-                    'Sheet "%s" would exceed 4 GiB of XML at row %d; ZIP64 is not supported. Split the data across sheets or workbooks.',
+                    'Sheet "%s" would exceed 4 GiB of XML at row %d, which needs ZIP64 and 64-bit PHP. Split the data across sheets or workbooks.',
                     $this->name,
                     $r,
                 ));
@@ -399,6 +400,11 @@ final class XlsxSheet
             throw new LogicException('The sheet must be closed before it is streamed: ' . $this->name);
         }
 
+        clearstatcache(true, $this->bodyPath);
+
+        // The size decides whether the entry needs ZIP64 (4 GiB or more).
+        $size = strlen($this->header) + (int) filesize($this->bodyPath) + strlen($this->footer);
+
         if ($zip->stores()) {
             // A stored entry needs its CRC and size before its data.
             $hash = hash_init('crc32b');
@@ -406,9 +412,9 @@ final class XlsxSheet
             hash_update_file($hash, $this->bodyPath);
             hash_update($hash, $this->footer);
 
-            $zip->begin($name, ZipOutput::crc(hash_final($hash, true)), strlen($this->header) + (int) filesize($this->bodyPath) + strlen($this->footer));
+            $zip->begin($name, ZipOutput::crc(hash_final($hash, true)), $size);
         } else {
-            $zip->begin($name);
+            $zip->begin($name, null, $size);
         }
 
         $zip->write($this->header);

@@ -150,7 +150,7 @@ final class LayoutTest extends TestCase
         self::assertSame(1, $sheet->rowCount());
     }
 
-    public function testSheetSizeLimitFailsAtTheRowThatCrossesIt(): void
+    public function testSheetSizeLimitOnlyOn32BitPhp(): void
     {
         $book  = $this->book();
         $sheet = $book->addSheet('Big');
@@ -163,6 +163,15 @@ final class LayoutTest extends TestCase
 
         $sheet->row([1]);         // <row r="2"><c r="A2"><v>1</v></c></row>: 39 bytes, still fits
         $sheet->row([]);          // an empty row writes nothing
+
+        if (PHP_INT_SIZE >= 8) {
+            // 64-bit PHP writes larger sheets as ZIP64: no limit.
+            $sheet->row(['beyond 4 GiB']);
+            self::assertSame(4, $sheet->rowCount());
+            self::assertSame([['first'], [1], ['beyond 4 GiB']], $this->readBack($this->save($book))['Big']);
+
+            return;
+        }
 
         try {
             $sheet->row(['does not fit']);

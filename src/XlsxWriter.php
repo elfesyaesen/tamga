@@ -38,7 +38,8 @@ use RuntimeException;
  * WHILE it is copied from its row file: no sheet XML file, no temporary
  * archive, and `writeTo()` streams straight to the client. The deflate level
  * is 6 (zlib's default) unless told otherwise: 1 for speed, 9 for size, 0 to
- * store without compression.
+ * store without compression. A sheet of 4 GiB or more, or a workbook that
+ * large, is written as ZIP64 (64-bit PHP); smaller files stay plain ZIP.
  * ─────────────────────────────────────────────────────────────────────────
  */
 final class XlsxWriter
@@ -64,6 +65,9 @@ final class XlsxWriter
     private readonly string $tempDir;
 
     private bool $closed = false;
+
+    /** Sizes and offsets from this value on are written as ZIP64; lowered only by tests. */
+    private int $zip64From = ZipOutput::LIMIT;
 
     /**
      * @param string|null $tempDir     where row data is buffered (default: the system temp directory)
@@ -247,7 +251,7 @@ final class XlsxWriter
             $sheet->close();
         }
 
-        $zip   = new ZipOutput($out, $this->compression);
+        $zip   = new ZipOutput($out, $this->compression, $this->zip64From);
         $count = count($this->sheets);
 
         // `[Content_Types].xml` first: some readers expect it there.

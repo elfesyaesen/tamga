@@ -21,16 +21,28 @@ use RuntimeException;
  *   descriptor (general purpose flag bit 3) because the compressed size is
  *   only known at the end. Streamed STORED entries must be given their CRC and
  *   size up front instead, since a reader cannot find the end of stored data.
- * - No ZIP64: an entry, or the archive, larger than 4 GiB is refused with an
- *   `OverflowException` rather than written corrupt.
+ * - ZIP64 only where it is needed: an entry announced as 4 GiB or more gets
+ *   ZIP64 sizes (local header, data descriptor, central directory); offsets,
+ *   the directory and the entry count switch to ZIP64 when they outgrow
+ *   their fields. Smaller archives are plain ZIP, because some readers
+ *   handle ZIP64 badly. A streamed entry that was not announced as large
+ *   but grows past 4 GiB is refused with an `OverflowException` rather than
+ *   written corrupt.
  *
  * @internal
  */
 final class ZipOutput
 {
-    private const LIMIT = 0xFFFF_FFFF;
+    /** Largest value of a 32-bit ZIP field; it also marks "see the ZIP64 extra field". */
+    public const LIMIT = 0xFFFF_FFFF;
+
+    private const ENTRY_LIMIT = 0xFFFF;
 
     private const VERSION = 20;
+
+    private const VERSION_ZIP64 = 45;
+
+    private const ZIP64_EXTRA = 0x0001;
 
     private const FLAG_UTF8 = 0x0800;
 
@@ -49,10 +61,10 @@ final class ZipOutput
 
     private readonly int $dosDate;
 
-    /** @var list<array{name: string, flags: int, method: int, crc: int, compressed: int, size: int, offset: int}> */
+    /** @var list<array{name: string, flags: int, method: int, crc: int, compressed: int, size: int, offset: int, zip64: bool}> */
     private array $entries = [];
 
-    /** @var array{name: string, flags: int, method: int, crc: int, offset: int, expected: int|null}|null */
+    /** @var array{name: string, flags: int, method: int, crc: int, offset: int, expected: int|null, zip64: bool}|null */
     private ?array $open = null;
 
     private ?DeflateContext $deflate = null;
@@ -63,13 +75,19 @@ final class ZipOutput
 
     private int $compressed = 0;
 
+    /** Values from here on need ZIP64; `LIMIT` except in tests. */
+    private readonly int $zip64From;
+
     /**
-     * @param resource $out   writable stream
-     * @param int      $level deflate level 1–9, or 0 to store
+     * @param resource $out       writable stream
+     * @param int      $level     deflate level 1–9, or 0 to store
+     * @param int      $zip64From sizes and offsets from this value on use ZIP64;
+     *                            lowered only by tests, to exercise ZIP64 with small files
      */
-    public function __construct($out, private readonly int $level)
+    public function __construct($out, private readonly int $level, int $zip64From = self::LIMIT)
     {
-        $this->out = $out;
+        $this->out       = $out;
+        $this->zip64From = max(1, min(self::LIMIT, $zip64From));
 
         $now           = getdate();
         $this->dosTime = ($now['hours'] << 11) | ($now['minutes'] << 5) | intdiv($now['seconds'], 2);
@@ -96,15 +114,18 @@ final class ZipOutput
 
         $offset = $this->offset;
         $crc    = crc32($data);
+        $zip64  = $this->needsZip64(max(strlen($body), strlen($data)));
 
-        $this->localHeader($name, self::FLAG_UTF8, $method, $crc, strlen($body), strlen($data));
+        $this->localHeader($name, self::FLAG_UTF8, $method, $crc, strlen($body), strlen($data), $zip64);
         $this->put($body);
-        $this->record($name, self::FLAG_UTF8, $method, $crc, strlen($body), strlen($data), $offset);
+        $this->record($name, self::FLAG_UTF8, $method, $crc, strlen($body), strlen($data), $offset, $zip64);
     }
 
     /**
      * Starts a streamed entry. When storing (level 0) the CRC-32 and size of
-     * the content that will follow must be given.
+     * the content that will follow must be given. When deflating, `$size`
+     * (the uncompressed size) is optional but decides whether the entry is
+     * written as ZIP64: give it for content that may reach 4 GiB.
      */
     public function begin(string $name, ?int $crc = null, ?int $size = null): void
     {
@@ -119,11 +140,16 @@ final class ZipOutput
                 throw new LogicException('A stored entry needs its CRC-32 and size up front.');
             }
 
-            $this->localHeader($name, self::FLAG_UTF8, self::METHOD_STORE, $crc, $size, $size);
-            $this->open = ['name' => $name, 'flags' => self::FLAG_UTF8, 'method' => self::METHOD_STORE, 'crc' => $crc, 'offset' => $offset, 'expected' => $size];
+            $zip64 = $this->needsZip64($size);
+
+            $this->localHeader($name, self::FLAG_UTF8, self::METHOD_STORE, $crc, $size, $size, $zip64);
+            $this->open = ['name' => $name, 'flags' => self::FLAG_UTF8, 'method' => self::METHOD_STORE, 'crc' => $crc, 'offset' => $offset, 'expected' => $size, 'zip64' => $zip64];
 
             return;
         }
+
+        // Deflate may grow incompressible data slightly; leave room for that.
+        $zip64 = $size !== null && $this->needsZip64($size + intdiv($size, 1000) + 65_536);
 
         $deflate = deflate_init(ZLIB_ENCODING_RAW, ['level' => $this->level]);
 
@@ -135,8 +161,8 @@ final class ZipOutput
         $this->deflate = $deflate;
         $this->hash    = hash_init('crc32b');
 
-        $this->localHeader($name, $flags, self::METHOD_DEFLATE, 0, 0, 0);
-        $this->open = ['name' => $name, 'flags' => $flags, 'method' => self::METHOD_DEFLATE, 'crc' => 0, 'offset' => $offset, 'expected' => null];
+        $this->localHeader($name, $flags, self::METHOD_DEFLATE, 0, 0, 0, $zip64);
+        $this->open = ['name' => $name, 'flags' => $flags, 'method' => self::METHOD_DEFLATE, 'crc' => 0, 'offset' => $offset, 'expected' => null, 'zip64' => $zip64];
     }
 
     public function write(string $data): void
@@ -151,8 +177,8 @@ final class ZipOutput
 
         $this->size += strlen($data);
 
-        if ($this->size > self::LIMIT) {
-            throw new OverflowException('A part of the workbook exceeds 4 GiB; ZIP64 is not supported.');
+        if (!$this->open['zip64'] && $this->size >= $this->zip64From) {
+            throw $this->unannounced($this->open['name']);
         }
 
         if ($this->deflate === null || $this->hash === null) {
@@ -194,18 +220,21 @@ final class ZipOutput
             $this->put($chunk);
             $this->compressed += strlen($chunk);
 
+            if (!$open['zip64'] && $this->compressed >= $this->zip64From) {
+                throw $this->unannounced($open['name']);
+            }
+
             $crc = self::crc(hash_final($this->hash, true));
 
-            $this->put(pack('VVVV', 0x0807_4B50, $crc, $this->compressed, $this->size));
+            // With a ZIP64 local header the descriptor's sizes are 8 bytes.
+            $this->put($open['zip64']
+                ? pack('VVPP', 0x0807_4B50, $crc, $this->compressed, $this->size)
+                : pack('VVVV', 0x0807_4B50, $crc, $this->compressed, $this->size));
         } elseif ($open['expected'] !== $this->size) {
             throw new LogicException(sprintf('Stored entry %s: %d bytes announced, %d written.', $open['name'], $open['expected'] ?? 0, $this->size));
         }
 
-        if ($this->compressed > self::LIMIT) {
-            throw new OverflowException('A part of the workbook exceeds 4 GiB; ZIP64 is not supported.');
-        }
-
-        $this->record($open['name'], $open['flags'], $open['method'], $crc, $this->compressed, $this->size, $open['offset']);
+        $this->record($open['name'], $open['flags'], $open['method'], $crc, $this->compressed, $this->size, $open['offset'], $open['zip64']);
 
         $this->open    = null;
         $this->deflate = null;
@@ -217,45 +246,76 @@ final class ZipOutput
     {
         $this->assertNoOpenEntry();
 
-        if (count($this->entries) > 0xFFFF) {
-            throw new OverflowException('Too many ZIP entries; ZIP64 is not supported.');
-        }
-
         $start     = $this->offset;
         $directory = '';
 
         foreach ($this->entries as $e) {
+            // Only the values that need it move to the ZIP64 extra field, in
+            // this order: size, compressed size, offset.
+            $bigSize       = $e['zip64'] || $e['size'] >= $this->zip64From;
+            $bigCompressed = $e['zip64'] || $e['compressed'] >= $this->zip64From;
+            $bigOffset     = $e['offset'] >= $this->zip64From;
+            $extra         = ($bigSize ? pack('P', $e['size']) : '')
+                . ($bigCompressed ? pack('P', $e['compressed']) : '')
+                . ($bigOffset ? pack('P', $e['offset']) : '');
+
+            if ($extra !== '') {
+                $this->assertZip64();
+                $extra = pack('vv', self::ZIP64_EXTRA, strlen($extra)) . $extra;
+            }
+
+            $version = $extra === '' ? self::VERSION : self::VERSION_ZIP64;
+
             $directory .= pack(
                 'VvvvvvvVVVvvvvvVV',
                 0x0201_4B50,
-                self::VERSION,
-                self::VERSION,
+                $version,
+                $version,
                 $e['flags'],
                 $e['method'],
                 $this->dosTime,
                 $this->dosDate,
                 $e['crc'],
-                $e['compressed'],
-                $e['size'],
+                $bigCompressed ? self::LIMIT : $e['compressed'],
+                $bigSize ? self::LIMIT : $e['size'],
                 strlen($e['name']),
+                strlen($extra),
                 0,
                 0,
                 0,
                 0,
-                0,
-                $e['offset'],
-            ) . $e['name'];
+                $bigOffset ? self::LIMIT : $e['offset'],
+            ) . $e['name'] . $extra;
         }
 
         $this->put($directory);
 
-        if ($this->offset > self::LIMIT) {
-            throw new OverflowException('The workbook exceeds 4 GiB; ZIP64 is not supported.');
+        $count     = count($this->entries);
+        $size      = strlen($directory);
+        $manyFiles = $count >= min(self::ENTRY_LIMIT, $this->zip64From);
+        $bigSize   = $size >= $this->zip64From;
+        $bigStart  = $start >= $this->zip64From;
+
+        if ($manyFiles || $bigSize || $bigStart) {
+            $this->assertZip64();
+            $record = $this->offset;
+
+            // ZIP64 end of central directory record, then its locator.
+            $this->put(pack('VPvvVVPPPP', 0x0606_4B50, 44, self::VERSION_ZIP64, self::VERSION_ZIP64, 0, 0, $count, $count, $size, $start));
+            $this->put(pack('VVPV', 0x0706_4B50, 0, $record, 1));
         }
 
-        $count = count($this->entries);
-
-        $this->put(pack('VvvvvVVv', 0x0605_4B50, 0, 0, $count, $count, strlen($directory), $start, 0));
+        $this->put(pack(
+            'VvvvvVVv',
+            0x0605_4B50,
+            0,
+            0,
+            $manyFiles ? self::ENTRY_LIMIT : $count,
+            $manyFiles ? self::ENTRY_LIMIT : $count,
+            $bigSize ? self::LIMIT : $size,
+            $bigStart ? self::LIMIT : $start,
+            0,
+        ));
     }
 
     /** CRC-32 from `hash('crc32b', …, true)` bytes. */
@@ -266,31 +326,55 @@ final class ZipOutput
         return is_array($value) && is_int($value[1]) ? $value[1] : 0;
     }
 
-    private function localHeader(string $name, int $flags, int $method, int $crc, int $compressed, int $size): void
+    private function localHeader(string $name, int $flags, int $method, int $crc, int $compressed, int $size, bool $zip64): void
     {
-        if ($this->offset > self::LIMIT) {
-            throw new OverflowException('The workbook exceeds 4 GiB; ZIP64 is not supported.');
-        }
+        // A ZIP64 entry keeps both sizes in the extra field (zero when a data
+        // descriptor follows) and marks the 32-bit fields.
+        $extra = $zip64 ? pack('vvPP', self::ZIP64_EXTRA, 16, $size, $compressed) : '';
 
         $this->put(pack(
             'VvvvvvVVVvv',
             0x0403_4B50,
-            self::VERSION,
+            $zip64 ? self::VERSION_ZIP64 : self::VERSION,
             $flags,
             $method,
             $this->dosTime,
             $this->dosDate,
             $crc,
-            $compressed,
-            $size,
+            $zip64 ? self::LIMIT : $compressed,
+            $zip64 ? self::LIMIT : $size,
             strlen($name),
-            0,
-        ) . $name);
+            strlen($extra),
+        ) . $name . $extra);
     }
 
-    private function record(string $name, int $flags, int $method, int $crc, int $compressed, int $size, int $offset): void
+    private function record(string $name, int $flags, int $method, int $crc, int $compressed, int $size, int $offset, bool $zip64): void
     {
-        $this->entries[] = ['name' => $name, 'flags' => $flags, 'method' => $method, 'crc' => $crc, 'compressed' => $compressed, 'size' => $size, 'offset' => $offset];
+        $this->entries[] = ['name' => $name, 'flags' => $flags, 'method' => $method, 'crc' => $crc, 'compressed' => $compressed, 'size' => $size, 'offset' => $offset, 'zip64' => $zip64];
+    }
+
+    private function needsZip64(int $size): bool
+    {
+        if ($size < $this->zip64From) {
+            return false;
+        }
+
+        $this->assertZip64();
+
+        return true;
+    }
+
+    /** 8-byte ZIP64 fields need 64-bit integers. */
+    private function assertZip64(): void
+    {
+        if (PHP_INT_SIZE < 8) {
+            throw new OverflowException('The workbook needs ZIP64 (4 GiB or more), which requires 64-bit PHP.');
+        }
+    }
+
+    private function unannounced(string $name): OverflowException
+    {
+        return new OverflowException(sprintf('Entry %s reached 4 GiB without being announced as large; pass its size to begin().', $name));
     }
 
     private function deflateAll(string $data): string

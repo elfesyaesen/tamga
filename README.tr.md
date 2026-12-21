@@ -127,7 +127,7 @@ Ondalık ve binlik ayırıcılar dosyaya yazılmaz; Excel bunları okuyanın bö
 - 15 haneden uzun tamsayılar hiçbir hane kaybolmasın diye metin olarak yazılır.
 - Satır sonu içeren metinler hücrede birden fazla satıra kaydırılarak gösterilir.
 - Sütun genişlikleri otomatik hesaplanır; `columnWidths()` ya da sütunun `width:` parametresiyle elle verilebilir.
-- Bir sayfa en fazla 4 GiB XML tutabilir; bu, tipik verilerle kabaca 50–85 milyon hücre eder (ZIP64 henüz desteklenmiyor). Sınırı aşacak satır yazılırken hemen `OverflowException` fırlatılır; çok büyük dışa aktarmaları sayfalara ya da dosyalara bölün.
+- 4 GiB ve üzerindeki sayfalar ve çalışma kitapları otomatik olarak ZIP64 biçiminde yazılır (64-bit PHP); daha küçük dosyalar en geniş uyumluluk için düz ZIP olarak kalır. Excel'in kendi sınırları yine geçerlidir: sayfa başına 1.048.576 satır ve 16.384 sütun.
 - Kapsam dışı: formüller, renkler, kenarlıklar, birleştirilmiş hücreler, grafikler ve dosya okuma. Bunlar için [PhpSpreadsheet](https://github.com/PHPOffice/PhpSpreadsheet)'e bakın.
 
 ## Katkıda bulunmak

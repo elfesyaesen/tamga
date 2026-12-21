@@ -127,7 +127,7 @@ $book->writeTo(fopen('php://output', 'wb'));
 - Integers longer than 15 digits are written as text, so no digit is lost.
 - Text with line breaks wraps onto several lines in the cell.
 - Column widths are calculated automatically; `columnWidths()` or a column's `width:` sets them explicitly.
-- A sheet can hold up to 4 GiB of XML, roughly 50–85 million typical cells (ZIP64 is not supported yet). The row that would cross the limit throws an `OverflowException` right away; split very large exports across sheets or files.
+- Sheets and workbooks of 4 GiB or more are written as ZIP64 automatically (64-bit PHP); smaller files stay plain ZIP for the widest compatibility. Excel's own limits still apply: 1,048,576 rows and 16,384 columns per sheet.
 - Out of scope: formulas, colours, borders, merged cells, charts and reading files. For those, see [PhpSpreadsheet](https://github.com/PHPOffice/PhpSpreadsheet).
 
 ## Contributing

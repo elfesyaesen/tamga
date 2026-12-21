@@ -7,8 +7,10 @@ namespace Tamga\Tests;
 use DOMElement;
 use InvalidArgumentException;
 use PHPUnit\Framework\Attributes\DataProvider;
+use ReflectionProperty;
 use Tamga\Cell;
 use Tamga\Style;
+use Tamga\XlsxWriter;
 
 /**
  * Package integrity: every part is well-formed, relationships are
@@ -176,13 +178,67 @@ final class PackageTest extends TestCase
 
     /**
      * When LibreOffice is installed (as in CI), the file is opened by a real
-     * office suite and converted to CSV. Skipped otherwise.
+     * office suite and converted to CSV, cells as shown. Skipped otherwise.
+     */
+    public function testOpensInLibreOffice(): void
+    {
+        $book = $this->book();
+        $book->addSheet('S')
+            ->row(['Fund', 'Price', 'Total', 'Code'])
+            ->row(['ABC', new Cell(5.22452, Style::number(6)), new Cell(1234.5, Style::format('#,##0.00 "₺"')), new Cell(42, Style::format('00000'))]);
+
+        $csv = $this->libreOfficeCsv($this->save($book));
+
+        self::assertStringContainsString('ABC,5.224520', $csv, 'The number format (6 decimals) was not applied.');
+        self::assertStringContainsString('1,234.50 ₺', $csv, 'The custom currency format was not applied.');
+        self::assertStringContainsString('00042', $csv, 'The custom leading-zeros format was not applied.');
+    }
+
+    /**
+     * A workbook written entirely as ZIP64. ZIP64 normally starts at 4 GiB;
+     * here the threshold is 1 byte, so every entry, offset and the directory
+     * use it.
+     */
+    private function zip64Book(): XlsxWriter
+    {
+        $book = $this->book();
+        (new ReflectionProperty(XlsxWriter::class, 'zip64From'))->setValue($book, 1);
+
+        $book->addSheet('First')->row(['Fund', 'Price'])->row(['ABC', new Cell(5.22452, Style::number(6))]);
+        $book->addSheet('Second')->row(['Ş', 'line one' . "\n" . 'line two', true]);
+
+        return $book;
+    }
+
+    public function testZip64WorkbookIsReadable(): void
+    {
+        $file  = $this->save($this->zip64Book());
+        $bytes = (string) file_get_contents($file);
+
+        self::assertStringContainsString("PK\x06\x06", $bytes, 'ZIP64 end of central directory record');
+        self::assertSame(7, $this->zip($file)->numFiles, 'libzip consistency check');
+        self::assertSame(
+            ['First' => [['Fund', 'Price'], ['ABC', 5.22452]], 'Second' => [['Ş', "line one\nline two", true]]],
+            $this->readBack($file),
+        );
+    }
+
+    public function testZip64WorkbookOpensInLibreOffice(): void
+    {
+        $csv = $this->libreOfficeCsv($this->save($this->zip64Book()));
+
+        self::assertStringContainsString('ABC,5.224520', $csv);
+    }
+
+    /**
+     * Converts the first sheet of `$file` to CSV with LibreOffice; skips the
+     * test when LibreOffice is not installed (CI installs it).
      *
      * The CSV filter options ask LibreOffice to write cells as they are shown
      * (option 9), in en-US (option 6, language 1033), so that the CSV proves
      * the number format was applied: without them it writes raw values.
      */
-    public function testOpensInLibreOffice(): void
+    private function libreOfficeCsv(string $file): string
     {
         $soffice = self::findSoffice();
 
@@ -190,13 +246,7 @@ final class PackageTest extends TestCase
             self::markTestSkipped('LibreOffice (soffice) not found.');
         }
 
-        $book = $this->book();
-        $book->addSheet('S')
-            ->row(['Fund', 'Price', 'Total', 'Code'])
-            ->row(['ABC', new Cell(5.22452, Style::number(6)), new Cell(1234.5, Style::format('#,##0.00 "₺"')), new Cell(42, Style::format('00000'))]);
-        $file = $this->save($book);
-        $dir  = dirname($file);
-
+        $dir     = dirname($file);
         $profile = 'file:///' . ltrim(str_replace('\\', '/', $this->work . '/lo-profile'), '/');
         $filter  = 'csv:Text - txt - csv (StarCalc):44,34,76,1,,1033,false,false,true';
         $command = escapeshellarg($soffice) . ' -env:UserInstallation=' . escapeshellarg($profile)
@@ -206,10 +256,11 @@ final class PackageTest extends TestCase
         exec($command, $output, $code);
 
         self::assertSame(0, $code, implode("\n", $output));
-        $csv = (string) file_get_contents($dir . '/book.csv');
-        self::assertStringContainsString('ABC,5.224520', $csv, 'The number format (6 decimals) was not applied.');
-        self::assertStringContainsString('1,234.50 ₺', $csv, 'The custom currency format was not applied.');
-        self::assertStringContainsString('00042', $csv, 'The custom leading-zeros format was not applied.');
+
+        $csv = $dir . '/' . pathinfo($file, PATHINFO_FILENAME) . '.csv';
+        self::assertFileExists($csv, 'LibreOffice did not convert the file: ' . implode("\n", $output));
+
+        return (string) file_get_contents($csv);
     }
 
     private static function findSoffice(): ?string
