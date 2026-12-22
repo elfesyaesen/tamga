@@ -1,6 +1,6 @@
-# Tamga
+# Tamga: read and write Excel (XLSX) files in PHP
 
-**Fast, lightweight PHP library to write and read Excel (XLSX) files: streaming and dependency-free.**
+**Fast, lightweight PHP library to export data to Excel and import `.xlsx` files: a streaming XLSX writer and reader with low memory use and no dependencies.**
 
 Tamga exports PHP data to Excel: it turns any iterable (an array, a generator, a database cursor) into a clean `.xlsx` workbook. Rows stream to disk as they are written, so memory stays flat whether you export a hundred rows or a million. It reads `.xlsx` files the same way: row by row, as real PHP values.
 
@@ -14,7 +14,7 @@ A lightweight alternative to PhpSpreadsheet when all you need is to write or rea
 
 - **Fast.** 100,000 rows × 10 columns in about a second. In our measurements that is 2–10× faster than popular PHP spreadsheet libraries.
 - **Fast to read, too.** 100,000 rows × 10 columns in about half a second.
-- **Constant memory.** Writing takes at most about 6 MB of peak memory, at 10,000 rows and at 1,000,000 rows alike. Reading is bounded as well; see [Reading](#reading).
+- **Constant memory.** Writing takes at most about 6 MB of peak memory, at 10,000 rows and at 1,000,000 rows alike. Reading is bounded as well; see [Reading](#read-excel-files-in-php).
 - **Real types.** Numbers, dates and booleans become real Excel values that sort, filter and sum correctly.
 - **Safe by default.** Text is never treated as a formula, long IDs are never rounded, and a value Tamga cannot write raises an exception instead of being written wrong.
 - **Schema-first exports.** Define each column's header, value, format and width once; PHPStan checks the types.
@@ -30,7 +30,7 @@ Requires PHP 8.4 or later.
 
 ## Usage
 
-### Write rows
+### Create an Excel file
 
 ```php
 use Tamga\Cell;
@@ -49,7 +49,7 @@ $sheet->row(['Product', 'Price', 'Discount', 'In stock'], Style::bold())
 $book->save('products.xlsx');
 ```
 
-### Export with a schema
+### Export data to Excel with a schema
 
 Describe the columns once, then pass any iterable. A column's value is an array key, an `ArrayAccess` offset, an object property or a closure.
 
@@ -72,7 +72,7 @@ Export::of($orders)
 $book->save('orders.xlsx');
 ```
 
-### Stream from MariaDB / MySQL
+### Export from MySQL / MariaDB to Excel
 
 Use an unbuffered query: rows go straight from the database to the file without being held in memory. The example continues the one above (`$book`, `Export`, `Style`); `$pdo` is your PDO connection.
 
@@ -96,7 +96,7 @@ Export::of($stmt)
 
 While an unbuffered result is being read, the same connection cannot run other queries. Run them before the export, or use a second connection.
 
-### Send as a download
+### Send the Excel file as a download
 
 ```php
 header('Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
@@ -107,7 +107,9 @@ $book->writeTo(fopen('php://output', 'wb'));
 
 `writeTo()` compresses the workbook directly into the response, with no temporary archive. Fill every sheet before sending headers, so that a failed query produces an error page instead of a broken download.
 
-## Reading
+## Read Excel files in PHP
+
+Read large `.xlsx` files row by row, without loading them into memory:
 
 ```php
 use Tamga\XlsxReader;
@@ -131,7 +133,7 @@ foreach ($book->sheet('Orders')->rows() as $number => $row) {
 | Error such as `#N/A` | `CellError` |
 | Empty | `null` |
 
-### Import with a schema
+### Import Excel data with a schema
 
 The counterpart of `Export`: columns are found by their header, whatever their order, and every value has the type you asked for.
 
@@ -166,7 +168,7 @@ For uploads, limit how far a sheet may expand: `new XlsxReader($path, maxPartByt
 - Of merged cells, the first one has the value and the others are `null`.
 - Not supported: `.xls`, `.xlsb` and password-protected files.
 
-## Styles
+## Number formats and styles
 
 | Style | Displays as |
 |---|---|

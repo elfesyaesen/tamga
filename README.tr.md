@@ -1,6 +1,6 @@
-# Tamga
+# Tamga: PHP ile Excel (XLSX) okuma ve yazma
 
-**Excel (XLSX) dosyalarını yazmak ve okumak için hızlı ve hafif PHP kütüphanesi: akışlı ve bağımlılıksız.**
+**PHP'de verileri Excel'e aktarmak ve `.xlsx` dosyalarını içe aktarmak için hızlı, hafif kütüphane: düşük bellekle çalışan, bağımlılıksız, akışlı XLSX yazıcı ve okuyucu.**
 
 Tamga, PHP verilerini Excel'e aktarır: herhangi bir iterable'ı (dizi, generator, veritabanı imleci) düzgün bir `.xlsx` çalışma kitabına dönüştürür. Satırlar yazıldıkça diske akar; bu yüzden yüz satır da yazsanız bir milyon satır da, bellek kullanımı sabit kalır. `.xlsx` dosyalarını da aynı şekilde okur: satır satır, gerçek PHP değerleri olarak.
 
@@ -14,7 +14,7 @@ Tek ihtiyacınız büyük Excel dosyalarını hızlıca yazmak ya da okumaksa, P
 
 - **Hızlı.** 100.000 satır × 10 sütun yaklaşık bir saniyede yazılır. Ölçümlerimizde bu, yaygın PHP tablo kütüphanelerinden 2–10 kat daha hızlı.
 - **Okurken de hızlı.** 100.000 satır × 10 sütun yaklaşık yarım saniyede okunur.
-- **Sabit bellek.** Yazarken 10.000 satırda da 1.000.000 satırda da en fazla yaklaşık 6 MB bellek kullanır. Okurken de bellek sınırlıdır; bkz. [Okumak](#okumak).
+- **Sabit bellek.** Yazarken 10.000 satırda da 1.000.000 satırda da en fazla yaklaşık 6 MB bellek kullanır. Okurken de bellek sınırlıdır; bkz. [Okumak](#php-ile-excel-dosyası-okumak).
 - **Gerçek tipler.** Sayılar, tarihler ve mantıksal değerler Excel'de gerçek değer olarak yazılır; doğru sıralanır, süzülür ve toplanır.
 - **Varsayılan olarak güvenli.** Metin asla formül olarak çalışmaz, uzun kimlik numaraları yuvarlanmaz; Tamga'nın yazamayacağı bir değer yanlış yazılmak yerine hata fırlatır.
 - **Şema odaklı dışa aktarma.** Her sütunun başlığı, değeri, biçimi ve genişliği bir kez tanımlanır; tipleri PHPStan denetler.
@@ -30,7 +30,7 @@ PHP 8.4 veya üstü gerekir.
 
 ## Kullanım
 
-### Satır yazmak
+### Excel dosyası oluşturmak
 
 ```php
 use Tamga\Cell;
@@ -49,7 +49,7 @@ $sheet->row(['Product', 'Price', 'Discount', 'In stock'], Style::bold())
 $book->save('products.xlsx');
 ```
 
-### Şema ile dışa aktarmak
+### Şema ile Excel'e veri aktarmak
 
 Sütunları bir kez tanımlayın, ardından herhangi bir iterable verin. Sütunun değeri bir dizi anahtarı, bir `ArrayAccess` anahtarı, bir nesne özelliği ya da bir closure olabilir.
 
@@ -72,7 +72,7 @@ Export::of($orders)
 $book->save('orders.xlsx');
 ```
 
-### MariaDB / MySQL'den akıtmak
+### MySQL / MariaDB'den Excel'e aktarmak
 
 Tamponsuz (unbuffered) sorgu kullanın: satırlar bellekte tutulmadan doğrudan veritabanından dosyaya gider. Örnek, yukarıdakinin devamıdır (`$book`, `Export`, `Style`); `$pdo` sizin PDO bağlantınızdır.
 
@@ -96,7 +96,7 @@ Export::of($stmt)
 
 Tamponsuz bir sonuç okunurken aynı bağlantı başka sorgu çalıştıramaz. Diğer sorguları dışa aktarmadan önce çalıştırın ya da ikinci bir bağlantı kullanın.
 
-### İndirme olarak sunmak
+### Excel dosyasını indirme olarak sunmak
 
 ```php
 header('Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
@@ -107,7 +107,9 @@ $book->writeTo(fopen('php://output', 'wb'));
 
 `writeTo()` çalışma kitabını geçici arşiv oluşturmadan doğrudan yanıtın içine sıkıştırır. Başlıkları göndermeden önce tüm sayfaları doldurun; böylece başarısız bir sorgu bozuk bir indirme yerine hata sayfası üretir.
 
-## Okumak
+## PHP ile Excel dosyası okumak
+
+Büyük `.xlsx` dosyalarını belleğe yüklemeden, satır satır okuyun:
 
 ```php
 use Tamga\XlsxReader;
@@ -131,7 +133,7 @@ foreach ($book->sheet('Orders')->rows() as $number => $row) {
 | `#N/A` gibi bir hata | `CellError` |
 | Boş | `null` |
 
-### Şema ile içe aktarmak
+### Şema ile Excel'den veri almak
 
 `Export`'un karşılığıdır: sütunlar sıraları ne olursa olsun başlıklarıyla bulunur ve her değer istediğiniz tiptedir.
 
@@ -166,7 +168,7 @@ Kullanıcıların yüklediği dosyalarda bir sayfanın ne kadar açılabileceği
 - Birleştirilmiş hücrelerde değer ilk hücrededir, diğerleri `null` gelir.
 - Desteklenmeyenler: `.xls`, `.xlsb` ve parola korumalı dosyalar.
 
-## Stiller
+## Sayı biçimleri ve stiller
 
 | Stil | Görünümü |
 |---|---|
