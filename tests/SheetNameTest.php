@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Tamga\Tests;
 
 use PHPUnit\Framework\Attributes\DataProvider;
-use Tamga\Text;
+use Tamga\Internal\Text;
 
 final class SheetNameTest extends TestCase
 {

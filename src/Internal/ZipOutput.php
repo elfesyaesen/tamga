@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Tamga;
+namespace Tamga\Internal;
 
 use DeflateContext;
 use HashContext;

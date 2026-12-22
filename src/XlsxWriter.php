@@ -7,6 +7,11 @@ namespace Tamga;
 use InvalidArgumentException;
 use LogicException;
 use RuntimeException;
+use Tamga\Internal\DeflateSlot;
+use Tamga\Internal\StyleRegistry;
+use Tamga\Internal\Text;
+use Tamga\Internal\XlsxPackage;
+use Tamga\Internal\ZipOutput;
 
 /**
  * Dependency-free, streaming .xlsx writer (Office Open XML).

@@ -13,6 +13,10 @@ use LogicException;
 use OverflowException;
 use RuntimeException;
 use Stringable;
+use Tamga\Internal\DeflateSlot;
+use Tamga\Internal\StyleRegistry;
+use Tamga\Internal\Text;
+use Tamga\Internal\ZipOutput;
 use Throwable;
 
 /**
@@ -77,14 +81,14 @@ final class XlsxSheet
 
     private const SECONDS_PER_DAY = 86_400;
 
-    /** Excel serial number of 1970-01-01. */
-    private const UNIX_EPOCH_SERIAL = 25_569;
+    /** Excel serial number of 1970-01-01. @internal */
+    public const UNIX_EPOCH_SERIAL = 25_569;
 
-    /** 1900-03-01: the first day unaffected by Excel's 1900 leap-year bug. */
-    private const MIN_DATE_SERIAL = 61;
+    /** 1900-03-01: the first day unaffected by Excel's 1900 leap-year bug. @internal */
+    public const MIN_DATE_SERIAL = 61;
 
-    /** 9999-12-31 */
-    private const MAX_DATE_SERIAL = 2_958_465;
+    /** 9999-12-31 @internal */
+    public const MAX_DATE_SERIAL = 2_958_465;
 
     private const HEADER = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
         . '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">';
@@ -784,8 +788,14 @@ final class XlsxSheet
         // Escaping is only needed for < > &, and xml:space="preserve" only for
         // whitespace at either end (readers trim it otherwise) — like Excel.
         // Both cost per cell; the attribute also costs 21 bytes to compress.
-        if (strpbrk($value, '<>&') !== false) {
+        // Excel reads `_x000D_` as an escaped character, so text that looks
+        // like that gets its underscore escaped. One search covers both.
+        if (strpbrk($value, '<>&_') !== false) {
             $value = htmlspecialchars($value, ENT_XML1 | ENT_NOQUOTES, 'UTF-8');
+
+            if (str_contains($value, '_x')) {
+                $value = preg_replace('/_(?=x[0-9A-Fa-f]{4}_)/', '_x005F_', $value) ?? $value;
+            }
         }
 
         $attr = $wrap ? $this->styleAttr($style, true) : ($this->styleAttrs[$style->key] ??= $this->styleAttr($style));

@@ -1,19 +1,20 @@
 # Tamga
 
-**Fast, lightweight PHP library to export data to Excel (XLSX): a streaming, dependency-free spreadsheet writer.**
+**Fast, lightweight PHP library to write and read Excel (XLSX) files: streaming and dependency-free.**
 
-Tamga exports PHP data to Excel: it turns any iterable (an array, a generator, a database cursor) into a clean `.xlsx` workbook. Rows stream to disk as they are written, so memory stays flat whether you export a hundred rows or a million.
+Tamga exports PHP data to Excel: it turns any iterable (an array, a generator, a database cursor) into a clean `.xlsx` workbook. Rows stream to disk as they are written, so memory stays flat whether you export a hundred rows or a million. It reads `.xlsx` files the same way: row by row, as real PHP values.
 
 > *Tamga*: the seal old Turkic tribes stamped on what was theirs.
 
 [Türkçe](README.tr.md)
 
-A lightweight alternative to PhpSpreadsheet when all you need is to write large Excel files quickly.
+A lightweight alternative to PhpSpreadsheet when all you need is to write or read large Excel files quickly.
 
 ## Features
 
 - **Fast.** 100,000 rows × 10 columns in about a second. In our measurements that is 2–10× faster than popular PHP spreadsheet libraries.
-- **Constant memory.** At most about 6 MB of peak memory, at 10,000 rows and at 1,000,000 rows alike.
+- **Fast to read, too.** 100,000 rows × 10 columns in about half a second.
+- **Constant memory.** Writing takes at most about 6 MB of peak memory, at 10,000 rows and at 1,000,000 rows alike. Reading is bounded as well; see [Reading](#reading).
 - **Real types.** Numbers, dates and booleans become real Excel values that sort, filter and sum correctly.
 - **Safe by default.** Text is never treated as a formula, long IDs are never rounded, and a value Tamga cannot write raises an exception instead of being written wrong.
 - **Schema-first exports.** Define each column's header, value, format and width once; PHPStan checks the types.
@@ -106,6 +107,65 @@ $book->writeTo(fopen('php://output', 'wb'));
 
 `writeTo()` compresses the workbook directly into the response, with no temporary archive. Fill every sheet before sending headers, so that a failed query produces an error page instead of a broken download.
 
+## Reading
+
+```php
+use Tamga\XlsxReader;
+
+$book = new XlsxReader('orders.xlsx');
+
+foreach ($book->sheet('Orders')->rows() as $number => $row) {
+    // 2 => [1001, DateTimeImmutable, 'Ayşe', 49.9]
+}
+```
+
+`sheet()` takes a name or a position and defaults to the first sheet; `sheetNames()` lists them. The keys are Excel's row numbers.
+
+| Cell | PHP value |
+|---|---|
+| Number | `int` or `float` (Excel does not tell `5` from `5.0`: you get `5`) |
+| Number with a date format | `DateTimeImmutable` |
+| Text | `string` |
+| Boolean | `bool` |
+| Formula | its saved result |
+| Error such as `#N/A` | `CellError` |
+| Empty | `null` |
+
+### Import with a schema
+
+The counterpart of `Export`: columns are found by their header, whatever their order, and every value has the type you asked for.
+
+```php
+use Tamga\Import;
+
+$orders = Import::from($book->sheet('Orders'))
+    ->int('id', 'Order')
+    ->date('created_at', 'Date')
+    ->string('customer', 'Customer', nullable: true)
+    ->float('total', 'Total')
+    ->column('status', 'Status', fn (mixed $value) => Status::from($value));
+
+foreach ($orders->rows() as $number => $order) {
+    // ['id' => 1001, 'created_at' => DateTimeImmutable, 'customer' => 'Ayşe', …]
+}
+```
+
+A missing header, an empty cell in a column that is not `nullable` or a value of another type raises an exception that names the cell: `Orders!B7 (column "Date"): expected a date, string given.` Empty rows are skipped. Use `headerRow(3)` when the headers are not in the first row.
+
+### Damaged and untrusted files
+
+Rows arrive while the file is being read, and its checksum can only be compared at the end. A loop that runs to its end has therefore been verified, and damage raises an exception; the rows of a loop you leave early have not been verified. When no row may be processed before the file is known to be intact, call `$book->verify()` first (it is quick: it only decompresses) or import inside a database transaction.
+
+For uploads, limit how far a sheet may expand: `new XlsxReader($path, maxPartBytes: 500_000_000)`.
+
+### Good to know when reading
+
+- Memory stays at a few MB, plus the workbook's table of shared strings: up to about 45 MB, after which the table moves to a temporary file. If you have the memory, `stringMemory:` raises the limit, which is faster for files with very many different strings.
+- Dates have the wall-clock time of the cell, in PHP's default time zone or the one given as `timezone:`. Use `new DateTimeZone('UTC')` if your zone has daylight saving time and the file has times inside the skipped hour.
+- A time without a date and elapsed time (`[h]:mm`) stay numbers, in days: `0.5` is 12 hours.
+- Of merged cells, the first one has the value and the others are `null`.
+- Not supported: `.xls`, `.xlsb` and password-protected files.
+
 ## Styles
 
 | Style | Displays as |
@@ -135,7 +195,7 @@ $book->writeTo(fopen('php://output', 'wb'));
 - Rows are compressed as they are written, so the temporary files take about as much disk space as the finished workbook, and saving mostly copies them.
 - Files are compressed at deflate level 1 by default, for speed. For smaller files (about a fifth smaller, a little slower) pass a higher level: `new XlsxWriter(compression: 6)`; `0` stores without compression.
 - For the best speed in production, enable OPcache (and optionally its JIT); it cuts the time spent per cell by about a third.
-- Out of scope: formulas, colours, borders, merged cells, charts and reading files. For those, see [PhpSpreadsheet](https://github.com/PHPOffice/PhpSpreadsheet).
+- Out of scope: formulas, colours, borders, merged cells, charts and editing existing files. For those, see [PhpSpreadsheet](https://github.com/PHPOffice/PhpSpreadsheet).
 
 ## Contributing
 

@@ -2,7 +2,9 @@
 
 declare(strict_types=1);
 
-namespace Tamga;
+namespace Tamga\Internal;
+
+use Tamga\Style;
 
 /**
  * Maps `Style` → `cellXfs` index (the `s` attribute) and renders `styles.xml`.

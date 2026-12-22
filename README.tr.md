@@ -1,19 +1,20 @@
 # Tamga
 
-**Verileri Excel'e (XLSX) aktarmak için hızlı ve hafif PHP kütüphanesi: akışlı, bağımlılıksız bir tablo yazıcısı.**
+**Excel (XLSX) dosyalarını yazmak ve okumak için hızlı ve hafif PHP kütüphanesi: akışlı ve bağımlılıksız.**
 
-Tamga, PHP verilerini Excel'e aktarır: herhangi bir iterable'ı (dizi, generator, veritabanı imleci) düzgün bir `.xlsx` çalışma kitabına dönüştürür. Satırlar yazıldıkça diske akar; bu yüzden yüz satır da yazsanız bir milyon satır da, bellek kullanımı sabit kalır.
+Tamga, PHP verilerini Excel'e aktarır: herhangi bir iterable'ı (dizi, generator, veritabanı imleci) düzgün bir `.xlsx` çalışma kitabına dönüştürür. Satırlar yazıldıkça diske akar; bu yüzden yüz satır da yazsanız bir milyon satır da, bellek kullanımı sabit kalır. `.xlsx` dosyalarını da aynı şekilde okur: satır satır, gerçek PHP değerleri olarak.
 
 > *Tamga*: Eski Türk boylarının kendilerine ait olana vurduğu mühür.
 
 [English](README.md)
 
-Tek ihtiyacınız büyük Excel dosyalarını hızlıca yazmaksa, PhpSpreadsheet'e hafif bir alternatif.
+Tek ihtiyacınız büyük Excel dosyalarını hızlıca yazmak ya da okumaksa, PhpSpreadsheet'e hafif bir alternatif.
 
 ## Özellikler
 
 - **Hızlı.** 100.000 satır × 10 sütun yaklaşık bir saniyede yazılır. Ölçümlerimizde bu, yaygın PHP tablo kütüphanelerinden 2–10 kat daha hızlı.
-- **Sabit bellek.** 10.000 satırda da 1.000.000 satırda da en fazla yaklaşık 6 MB bellek kullanır.
+- **Okurken de hızlı.** 100.000 satır × 10 sütun yaklaşık yarım saniyede okunur.
+- **Sabit bellek.** Yazarken 10.000 satırda da 1.000.000 satırda da en fazla yaklaşık 6 MB bellek kullanır. Okurken de bellek sınırlıdır; bkz. [Okumak](#okumak).
 - **Gerçek tipler.** Sayılar, tarihler ve mantıksal değerler Excel'de gerçek değer olarak yazılır; doğru sıralanır, süzülür ve toplanır.
 - **Varsayılan olarak güvenli.** Metin asla formül olarak çalışmaz, uzun kimlik numaraları yuvarlanmaz; Tamga'nın yazamayacağı bir değer yanlış yazılmak yerine hata fırlatır.
 - **Şema odaklı dışa aktarma.** Her sütunun başlığı, değeri, biçimi ve genişliği bir kez tanımlanır; tipleri PHPStan denetler.
@@ -106,6 +107,65 @@ $book->writeTo(fopen('php://output', 'wb'));
 
 `writeTo()` çalışma kitabını geçici arşiv oluşturmadan doğrudan yanıtın içine sıkıştırır. Başlıkları göndermeden önce tüm sayfaları doldurun; böylece başarısız bir sorgu bozuk bir indirme yerine hata sayfası üretir.
 
+## Okumak
+
+```php
+use Tamga\XlsxReader;
+
+$book = new XlsxReader('orders.xlsx');
+
+foreach ($book->sheet('Orders')->rows() as $number => $row) {
+    // 2 => [1001, DateTimeImmutable, 'Ayşe', 49.9]
+}
+```
+
+`sheet()` bir ad ya da sıra numarası alır, varsayılanı ilk sayfadır; `sheetNames()` adları listeler. Anahtarlar Excel'deki satır numaralarıdır.
+
+| Hücre | PHP değeri |
+|---|---|
+| Sayı | `int` ya da `float` (Excel `5` ile `5.0`'ı ayırmaz: `5` gelir) |
+| Tarih biçimli sayı | `DateTimeImmutable` |
+| Metin | `string` |
+| Mantıksal değer | `bool` |
+| Formül | kayıtlı sonucu |
+| `#N/A` gibi bir hata | `CellError` |
+| Boş | `null` |
+
+### Şema ile içe aktarmak
+
+`Export`'un karşılığıdır: sütunlar sıraları ne olursa olsun başlıklarıyla bulunur ve her değer istediğiniz tiptedir.
+
+```php
+use Tamga\Import;
+
+$orders = Import::from($book->sheet('Orders'))
+    ->int('id', 'Order')
+    ->date('created_at', 'Date')
+    ->string('customer', 'Customer', nullable: true)
+    ->float('total', 'Total')
+    ->column('status', 'Status', fn (mixed $value) => Status::from($value));
+
+foreach ($orders->rows() as $number => $order) {
+    // ['id' => 1001, 'created_at' => DateTimeImmutable, 'customer' => 'Ayşe', …]
+}
+```
+
+Eksik bir başlık, `nullable` olmayan bir sütundaki boş hücre ya da başka tipte bir değer, hücreyi belirten bir istisna fırlatır: `Orders!B7 (column "Date"): expected a date, string given.` Boş satırlar atlanır. Başlıklar ilk satırda değilse `headerRow(3)` kullanın.
+
+### Bozuk ve güvenilmeyen dosyalar
+
+Satırlar dosya okunurken gelir; sağlama toplamı (checksum) ise ancak sonda karşılaştırılabilir. Sonuna kadar giden bir döngü bu yüzden doğrulanmıştır ve bozukluk istisna fırlatır; yarıda bıraktığınız bir döngünün satırları doğrulanmamıştır. Dosyanın sağlam olduğu bilinmeden hiçbir satır işlenmemeliyse önce `$book->verify()` çağırın (hızlıdır, yalnızca sıkıştırmayı açar) ya da içe aktarmayı bir veritabanı transaction'ı içinde yapın.
+
+Kullanıcıların yüklediği dosyalarda bir sayfanın ne kadar açılabileceğini sınırlayın: `new XlsxReader($path, maxPartBytes: 500_000_000)`.
+
+### Okurken bilmekte fayda var
+
+- Bellek birkaç MB'ta kalır; buna çalışma kitabının paylaşımlı metin tablosu eklenir: en fazla yaklaşık 45 MB, sonrasında tablo geçici bir dosyaya taşınır. Belleğiniz varsa `stringMemory:` sınırı yükseltir; çok sayıda farklı metin içeren dosyalarda bu daha hızlıdır.
+- Tarihler hücredeki duvar saatini taşır; saat dilimi PHP'nin varsayılanı ya da `timezone:` ile verilendir. Diliminizde yaz saati uygulaması varsa ve dosyada atlanan saate denk gelen zamanlar bulunuyorsa `new DateTimeZone('UTC')` kullanın.
+- Tarihsiz saatler ve geçen süreler (`[h]:mm`) gün cinsinden sayı olarak kalır: `0.5`, 12 saattir.
+- Birleştirilmiş hücrelerde değer ilk hücrededir, diğerleri `null` gelir.
+- Desteklenmeyenler: `.xls`, `.xlsb` ve parola korumalı dosyalar.
+
 ## Stiller
 
 | Stil | Görünümü |
@@ -135,7 +195,7 @@ Ondalık ve binlik ayırıcılar dosyaya yazılmaz; Excel bunları okuyanın bö
 - Satırlar yazılırken sıkıştırılır; geçici dosyalar diskte yaklaşık bitmiş dosya kadar yer kaplar ve kaydetme çoğunlukla bunları kopyalamaktan ibarettir.
 - Dosyalar hız için varsayılan olarak deflate düzey 1 ile sıkıştırılır. Daha küçük dosya için (yaklaşık beşte bir daha küçük, biraz daha yavaş) daha yüksek bir düzey verin: `new XlsxWriter(compression: 6)`; `0` sıkıştırmadan saklar.
 - Üretim ortamında en iyi hız için OPcache'i (isterseniz JIT'i de) açın; hücre başına harcanan süreyi yaklaşık üçte bir azaltır.
-- Kapsam dışı: formüller, renkler, kenarlıklar, birleştirilmiş hücreler, grafikler ve dosya okuma. Bunlar için [PhpSpreadsheet](https://github.com/PHPOffice/PhpSpreadsheet)'e bakın.
+- Kapsam dışı: formüller, renkler, kenarlıklar, birleştirilmiş hücreler, grafikler ve var olan dosyaları düzenleme. Bunlar için [PhpSpreadsheet](https://github.com/PHPOffice/PhpSpreadsheet)'e bakın.
 
 ## Katkıda bulunmak
 

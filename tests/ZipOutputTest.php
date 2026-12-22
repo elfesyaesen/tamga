@@ -6,7 +6,7 @@ namespace Tamga\Tests;
 
 use LogicException;
 use OverflowException;
-use Tamga\ZipOutput;
+use Tamga\Internal\ZipOutput;
 
 final class ZipOutputTest extends TestCase
 {

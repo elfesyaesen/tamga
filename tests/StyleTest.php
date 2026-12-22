@@ -8,7 +8,7 @@ use InvalidArgumentException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tamga\FormatKind;
 use Tamga\Style;
-use Tamga\StyleRegistry;
+use Tamga\Internal\StyleRegistry;
 
 final class StyleTest extends TestCase
 {

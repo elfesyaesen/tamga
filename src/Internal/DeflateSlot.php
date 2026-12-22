@@ -2,7 +2,9 @@
 
 declare(strict_types=1);
 
-namespace Tamga;
+namespace Tamga\Internal;
+
+use Tamga\XlsxSheet;
 
 /**
  * Lets only one sheet of a workbook hold a deflate context at a time.

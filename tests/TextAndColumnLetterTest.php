@@ -6,7 +6,7 @@ namespace Tamga\Tests;
 
 use InvalidArgumentException;
 use PHPUnit\Framework\Attributes\DataProvider;
-use Tamga\Text;
+use Tamga\Internal\Text;
 use Tamga\XlsxWriter;
 
 final class TextAndColumnLetterTest extends TestCase

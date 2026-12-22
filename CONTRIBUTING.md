@@ -17,7 +17,7 @@ Please do not open a public issue. Use GitHub's private vulnerability reporting 
 
 ## Proposing a feature
 
-Tamga deliberately stays small: it writes data quickly and correctly. Formulas, colours, borders, charts and reading files are out of scope. If you are unsure whether an idea fits, open an issue to discuss it before writing code.
+Tamga deliberately stays small: it writes and reads data quickly and correctly. Formulas, colours, borders, charts and editing existing files are out of scope. If you are unsure whether an idea fits, open an issue to discuss it before writing code.
 
 ## Development setup
 
@@ -46,10 +46,12 @@ One test opens a generated file in LibreOffice. It is skipped when `soffice` is 
 | `src/XlsxSheet.php` | Rows, cell types, widths, freeze panes, filters |
 | `src/Export.php`, `src/Column.php` | The schema-first export API |
 | `src/Style.php` | Immutable cell styles |
-| `src/ZipOutput.php`, `src/XlsxPackage.php`, `src/StyleRegistry.php` | Internal: ZIP writer and XLSX package parts |
+| `src/XlsxReader.php`, `src/SheetReader.php` | The workbook reader; `SheetReader::rows()` is the hot path |
+| `src/Import.php` | The schema-first import API |
+| `src/Internal/` | ZIP writer and reader, XLSX package parts, XML scanner, string table, date detection |
 | `tests/` | PHPUnit tests; generated files are read back with an independent reader |
 
-Classes marked `@internal` are not part of the public API and may change in any release.
+Classes in `src/Internal/` (namespace `Tamga\Internal`) and anything marked `@internal` are not part of the public API and may change in any release.
 
 ## Pull requests
 
@@ -64,7 +66,7 @@ Classes marked `@internal` are not part of the public API and may change in any 
 - Code, comments and messages are written in English.
 - Public methods have precise types; use PHPDoc generics where PHP's types are not enough.
 - Exceptions should say what was wrong and where, for example the cell address (`B7`).
-- Changes to the hot path (`XlsxSheet::row()` and cell writing) should not slow it down. Measure a large export before and after.
+- Changes to the hot path (`XlsxSheet::row()` and cell writing, `SheetReader::rows()`) should not slow it down. Measure a large file before and after.
 
 ## License
 

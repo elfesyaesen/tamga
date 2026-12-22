@@ -2,7 +2,9 @@
 
 declare(strict_types=1);
 
-namespace Tamga;
+namespace Tamga\Internal;
+
+use Tamga\XlsxSheet;
 
 /**
  * The OOXML package parts other than sheets and styles.
