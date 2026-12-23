@@ -271,4 +271,68 @@ abstract class TestCase extends BaseTestCase
 
         @rmdir($dir);
     }
+
+    /**
+     * Converts the first sheet of `$file` to CSV with LibreOffice.
+     *
+     * The CSV filter options ask LibreOffice to write cells as they are shown
+     * (option 9), in en-US (option 6, language 1033), so that the CSV proves
+     * the number format was applied: without them it writes raw values.
+     */
+    protected function libreOfficeCsv(string $file): string
+    {
+        return (string) file_get_contents($this->libreOffice($file, 'csv:Text - txt - csv (StarCalc):44,34,76,1,,1033,false,false,true'));
+    }
+
+    /**
+     * Opens `$file` in LibreOffice and saves it with `$filter`
+     * (`extension:filter name:options`); skips the test when LibreOffice is
+     * not installed (CI installs it).
+     *
+     * @return string the new file
+     */
+    protected function libreOffice(string $file, string $filter): string
+    {
+        $soffice = self::findSoffice();
+
+        if ($soffice === null) {
+            self::markTestSkipped('LibreOffice (soffice) not found.');
+        }
+
+        $dir     = $this->work . '/libreoffice';
+        $profile = 'file:///' . ltrim(str_replace('\\', '/', $this->work . '/lo-profile'), '/');
+        $command = escapeshellarg($soffice) . ' -env:UserInstallation=' . escapeshellarg($profile)
+            . ' --headless --convert-to ' . escapeshellarg($filter)
+            . ' --outdir ' . escapeshellarg($dir) . ' ' . escapeshellarg($file) . ' 2>&1';
+
+        exec($command, $output, $code);
+
+        self::assertSame(0, $code, implode("\n", $output));
+
+        $result = $dir . '/' . pathinfo($file, PATHINFO_FILENAME) . '.' . explode(':', $filter)[0];
+        self::assertFileExists($result, 'LibreOffice did not convert the file: ' . implode("\n", $output));
+
+        return $result;
+    }
+
+    private static function findSoffice(): ?string
+    {
+        $candidates = [
+            (string) getenv('SOFFICE'),
+            'C:/Program Files/LibreOffice/program/soffice.exe',
+            'C:/Program Files (x86)/LibreOffice/program/soffice.exe',
+            '/usr/bin/soffice',
+            '/usr/bin/libreoffice',
+            '/usr/local/bin/soffice',
+            '/Applications/LibreOffice.app/Contents/MacOS/soffice',
+        ];
+
+        foreach ($candidates as $path) {
+            if (is_file($path)) {
+                return $path;
+            }
+        }
+
+        return null;
+    }
 }

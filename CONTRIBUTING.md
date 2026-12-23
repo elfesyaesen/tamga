@@ -36,7 +36,7 @@ composer check        # static analysis + tests
 | `composer analyse` | Runs PHPStan at level `max` for PHP 8.4–8.5 |
 | `composer check` | Runs both; this is what CI runs |
 
-One test opens a generated file in LibreOffice. It is skipped when `soffice` is not installed; CI runs it.
+Some tests open generated files in LibreOffice and read files it saved. They are skipped when `soffice` is not installed (set `SOFFICE` to its path if it is in an unusual place); CI runs them.
 
 ## Project layout
 
@@ -54,12 +54,15 @@ One test opens a generated file in LibreOffice. It is skipped when `soffice` is 
 
 Classes in `src/Internal/` (namespace `Tamga\Internal`) and anything marked `@internal` are not part of the public API and may change in any release.
 
+`tests/public-api.txt` lists the public API, and a test compares the code with it. If your change to the API is intended, update the list with `UPDATE_API=1 composer test` (PowerShell: `$env:UPDATE_API = 1; composer test`) and commit it. From 1.0 on, new lines need a minor release; removed or changed lines need a major one.
+
 ## Pull requests
 
 1. Fork the repository and create a branch from `main`.
 2. Add or update tests for your change. A bug fix should come with a test that fails without it.
 3. Run `composer check` and make sure it passes.
-4. Keep each pull request focused on one change, and explain why it is needed.
+4. Add a line to the "Unreleased" section of [CHANGELOG.md](CHANGELOG.md) if users will notice the change.
+5. Keep each pull request focused on one change, and explain why it is needed.
 
 ## Coding guidelines
 

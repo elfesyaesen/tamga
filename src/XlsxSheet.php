@@ -71,6 +71,8 @@ final class XlsxSheet
      * ZIP64. 2 MiB stay free for the sheet's header and footer (`<cols>` for
      * every column is about 1 MiB). 64-bit PHP has no such limit: larger
      * sheets are written as ZIP64.
+     *
+     * @internal
      */
     public const MAX_SHEET_BYTES = 0xFFFF_FFFF - 2 * 1_048_576;
 
@@ -416,7 +418,7 @@ final class XlsxSheet
         return $this->rowCount;
     }
 
-    /** The auto filter range (`A1:D10`) once finished, otherwise `null`. */
+    /** The auto filter range (`A1:D10`) once finished, otherwise `null`. @internal */
     public function autoFilterRange(): ?string
     {
         return $this->filterRange;

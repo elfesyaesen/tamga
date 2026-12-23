@@ -6,6 +6,8 @@ namespace Tamga;
 
 /**
  * The kind of number format a `Style` applies.
+ *
+ * @internal Use the factories of `Style`.
  */
 enum FormatKind
 {

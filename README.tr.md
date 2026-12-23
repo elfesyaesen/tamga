@@ -256,6 +256,15 @@ Ondalık ve binlik ayırıcılar dosyaya yazılmaz; Excel bunları okuyanın bö
 - Üretim ortamında en iyi hız için OPcache'i (isterseniz JIT'i de) açın; hücre başına harcanan süreyi yaklaşık üçte bir azaltır.
 - Kapsam dışı: formüller, renkler, kenarlıklar, birleştirilmiş hücreler, grafikler ve var olan dosyaları düzenleme. Bunlar için [PhpSpreadsheet](https://github.com/PHPOffice/PhpSpreadsheet)'e bakın.
 
+## Sürümler ve uyumluluk
+
+Tamga [Semantic Versioning](https://semver.org/lang/tr/) kurallarına uyar. 1.0'dan itibaren açık API'yi kullanan kod bütün 1.x sürümlerinde çalışmaya devam eder. O zamana kadar 0.x ara sürümlerinde kırıcı değişiklik olabilir; bunlar [değişiklik günlüğünde](CHANGELOG.md) (İngilizce) belirtilir.
+
+- **Kapsanan:** `Tamga` ve `Tamga\Exception` altındaki sınıflar; bunların açık metotları, parametre adları, özellikleri ve sabitleri; hangi sorunda hangi istisna sınıfının fırlatıldığı.
+- **Kapsanmayan:** `Tamga\Internal` altındaki ya da `@internal` işaretli her şey, istisna mesajlarının metni, yazılan dosyanın bayt bayt içeriği ve otomatik sütun genişlikleri.
+- Güvenilmeyen dosyaları okurken uygulanan **sınırlar**, güvenlik gerektirirse her sürümde sıkılaşabilir.
+- **PHP:** 8.4 ve 8.5 desteklenir ve test edilir. Güvenlik güncellemesi almayan bir PHP sürümünün desteği bir ara sürümde kaldırılabilir; Composer bu durumda uygun olan son sürümü kurmaya devam eder.
+
 ## Katkıda bulunmak
 
 Hata bildirimleri, fikirler ve pull request'ler memnuniyetle karşılanır. Başlamak için [CONTRIBUTING.md](CONTRIBUTING.md) dosyasına bakın.

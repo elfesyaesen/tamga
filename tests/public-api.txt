@@ -1,0 +1,110 @@
+Tamga\Cell
+    __construct(DateTimeInterface|Stringable|BackedEnum|string|int|float|bool|null $value, ?Tamga\Style $style = null)
+    readonly ?Tamga\Style $style
+    readonly DateTimeInterface|Stringable|BackedEnum|string|int|float|bool|null $value
+
+Tamga\CellError : Stringable
+    __construct(string $code)
+    __toString(): string
+    readonly string $code
+
+Tamga\Column
+    __construct(string $header, Closure|string|int $value, ?Tamga\Style $style = null, ?float $width = null)
+    readonly ?Tamga\Style $style
+    readonly ?float $width
+    readonly Closure|string|int $value
+    readonly string $header
+
+Tamga\Export
+    autoFilter(bool $enabled = true): Tamga\Export
+    column(string $header, Closure|string|int $value, ?Tamga\Style $style = null, ?float $width = null): Tamga\Export
+    columns(): array
+    freezeHeader(bool $freeze = true): Tamga\Export
+    headerStyle(Tamga\Style $style): Tamga\Export
+    static of(iterable $rows): Tamga\Export
+    writeTo(Tamga\XlsxSheet $sheet): int
+
+Tamga\Import
+    bool(string $key, string $header, bool $nullable = false): Tamga\Import
+    column(string $key, string $header, Closure $convert): Tamga\Import
+    date(string $key, string $header, bool $nullable = false): Tamga\Import
+    float(string $key, string $header, bool $nullable = false): Tamga\Import
+    headerRow(int $row): Tamga\Import
+    int(string $key, string $header, bool $nullable = false): Tamga\Import
+    rows(): Generator
+    static from(Tamga\SheetReader $sheet): Tamga\Import
+    string(string $key, string $header, bool $nullable = false): Tamga\Import
+
+Tamga\SheetReader
+    readonly string $name
+    rows(): Generator
+
+Tamga\Style
+    const MAX_DECIMALS
+    formatCode(): ?string
+    isDate(): bool
+    readonly bool $bold
+    static bold(): Tamga\Style
+    static date(?string $pattern = null): Tamga\Style
+    static dateTime(?string $pattern = null): Tamga\Style
+    static default(): Tamga\Style
+    static format(string $code): Tamga\Style
+    static number(int $decimals = 2): Tamga\Style
+    static percent(int $decimals = 2): Tamga\Style
+    withBold(bool $bold = true): Tamga\Style
+
+Tamga\XlsxReader
+    __construct(string $path, ?string $tempDir = null, ?DateTimeZone $timezone = null, int $stringMemory = self::DEFAULT_STRING_MEMORY, int $maxPartBytes = self::DEFAULT_MAX_PART_BYTES, int $maxTotalBytes = self::DEFAULT_MAX_TOTAL_BYTES)
+    const DEFAULT_MAX_PART_BYTES
+    const DEFAULT_MAX_TOTAL_BYTES
+    const DEFAULT_STRING_MEMORY
+    sheet(string|int $sheet = 0): Tamga\SheetReader
+    sheetNames(): array
+    verify(): void
+
+Tamga\XlsxSheet
+    __destruct()
+    autoFilter(int $headerRow = 1): Tamga\XlsxSheet
+    blank(): Tamga\XlsxSheet
+    columnWidths(array $widths): Tamga\XlsxSheet
+    const MAX_CELL_TEXT
+    const MAX_COLUMNS
+    const MAX_COLUMN_WIDTH
+    const MAX_EXACT_INTEGER
+    const MAX_ROWS
+    freeze(int $rows, int $columns = 0): Tamga\XlsxSheet
+    readonly string $name
+    row(iterable $cells, Tamga\Style|array|null $style = null): Tamga\XlsxSheet
+    rowCount(): int
+    rows(iterable $rows, Tamga\Style|array|null $style = null): Tamga\XlsxSheet
+
+Tamga\XlsxWriter
+    __construct(?string $tempDir = null, int $compression = self::DEFAULT_COMPRESSION)
+    addSheet(string $name): Tamga\XlsxSheet
+    const DEFAULT_COMPRESSION
+    const MAX_SHEET_NAME
+    isClosed(): bool
+    save(string $path): void
+    static columnLetter(int $index): string
+    writeTo($stream): void
+
+Tamga\Exception\FileAccessException : RuntimeException, Stringable, Tamga\Exception\TamgaException, Throwable
+
+Tamga\Exception\ImportException : UnexpectedValueException, Stringable, Tamga\Exception\TamgaException, Throwable
+    readonly ?string $column
+    readonly ?string $header
+    readonly int $row
+    readonly string $sheet
+
+Tamga\Exception\InvalidFileException : RuntimeException, Stringable, Tamga\Exception\TamgaException, Throwable
+
+Tamga\Exception\InvalidStateException : LogicException, Stringable, Tamga\Exception\TamgaException, Throwable
+
+Tamga\Exception\InvalidValueException : InvalidArgumentException, Stringable, Tamga\Exception\TamgaException, Throwable
+
+Tamga\Exception\LimitExceededException : OverflowException, Stringable, Tamga\Exception\TamgaException, Throwable
+
+Tamga\Exception\TamgaException : Stringable, Throwable
+
+Tamga\Exception\UnsupportedFileException : RuntimeException, Stringable, Tamga\Exception\TamgaException, Throwable
+

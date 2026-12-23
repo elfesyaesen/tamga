@@ -256,6 +256,15 @@ Exceptions thrown by your own closures and iterators are passed on unchanged.
 - For the best speed in production, enable OPcache (and optionally its JIT); it cuts the time spent per cell by about a third.
 - Out of scope: formulas, colours, borders, merged cells, charts and editing existing files. For those, see [PhpSpreadsheet](https://github.com/PHPOffice/PhpSpreadsheet).
 
+## Versions and compatibility
+
+Tamga follows [Semantic Versioning](https://semver.org). From 1.0 on, code that uses the public API keeps working in every 1.x release. Until then a 0.x minor release may contain breaking changes; the [changelog](CHANGELOG.md) names them.
+
+- **Covered:** the classes in `Tamga` and `Tamga\Exception`, their public methods, parameter names, properties and constants, and which exception class is thrown for which problem.
+- **Not covered:** everything in `Tamga\Internal` or marked `@internal`, the wording of exception messages, the exact bytes of a written file and automatic column widths.
+- **Limits** for reading untrusted files may become stricter in any release if security requires it.
+- **PHP:** 8.4 and 8.5 are supported and tested. A minor release may drop a PHP version that no longer receives security fixes; Composer then keeps installing the last release that fits.
+
 ## Contributing
 
 Bug reports, ideas and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) to get started.

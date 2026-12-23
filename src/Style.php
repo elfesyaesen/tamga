@@ -17,17 +17,17 @@ use Tamga\Exception\InvalidValueException;
  *     Style::format('#,##0.00 "₺"')  any Excel format code
  *
  * The constructor is private and decimals are clamped to 0–10, so an invalid
- * style cannot be built. Styles that look the same share the same `$key` and
- * become a single entry in `styles.xml`.
+ * style cannot be built. Styles that look the same become a single entry in
+ * `styles.xml`.
  */
 final readonly class Style
 {
     public const MAX_DECIMALS = 10;
 
-    /** Built-in "short date" format: follows the regional settings of whoever opens the file. */
+    /** Built-in "short date" format: follows the regional settings of whoever opens the file. @internal */
     public const BUILTIN_DATE = 14;
 
-    /** Built-in "short date + time" format, also regional. */
+    /** Built-in "short date + time" format, also regional. @internal */
     public const BUILTIN_DATE_TIME = 22;
 
     private const MAX_PATTERN_LENGTH = 255;
@@ -35,7 +35,7 @@ final readonly class Style
     /** Excel allows positive;negative;zero;text. */
     private const MAX_SECTIONS = 4;
 
-    /** Identifies the appearance; equal for styles that render identically. */
+    /** Identifies the appearance; equal for styles that render identically. @internal */
     public string $key;
 
     private ?string $code;
@@ -45,9 +45,13 @@ final readonly class Style
 
     private function __construct(
         public bool $bold,
+        /** @internal */
         public FormatKind $kind,
+        /** @internal */
         public int $decimals,
+        /** @internal */
         public ?string $pattern,
+        /** @internal */
         public ?int $builtinFormat,
     ) {
         $fraction = $decimals > 0 ? '.' . str_repeat('0', $decimals) : '';
@@ -152,6 +156,8 @@ final readonly class Style
     /**
      * Approximate number of characters `$value` takes on screen in this
      * format — used for automatic column widths.
+     *
+     * @internal
      */
     public function displayWidth(int|float $value): int
     {

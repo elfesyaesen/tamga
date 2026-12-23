@@ -32,6 +32,8 @@ final readonly class Column
     }
 
     /**
+     * @internal Called by `Export`.
+     *
      * @param TRow $row
      * @param TKey $key
      */
