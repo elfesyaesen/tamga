@@ -29,8 +29,10 @@ use Tamga\Internal\ZipInput;
  * the rows before it: call `verify()` first, or import in a transaction, when
  * that matters. A loop that is left early has not been verified.
  *
- * Memory is bounded whatever the file contains; `$maxPartBytes` also bounds
- * the time spent on a file that expands enormously. Lower it for uploads.
+ * Everything a file can make large has a limit: the cells of a row, the XML of
+ * a row (16 MiB), the number of styles, sheets and parts, the strings kept in
+ * memory. `$maxPartBytes` and `$maxTotalBytes` bound the time spent on a file
+ * that expands enormously. Lower them for uploads.
  */
 final class XlsxReader
 {
@@ -39,8 +41,11 @@ final class XlsxReader
     /** 16 GiB (on 32-bit PHP: no limit of its own). */
     public const DEFAULT_MAX_PART_BYTES = PHP_INT_SIZE < 8 ? PHP_INT_MAX : 17_179_869_184;
 
+    /** 32 GiB (on 32-bit PHP: no limit of its own). */
+    public const DEFAULT_MAX_TOTAL_BYTES = PHP_INT_SIZE < 8 ? PHP_INT_MAX : 34_359_738_368;
+
     /** @internal Limit for the workbook, its relationships and its styles. */
-    public const MAX_PART = 67_108_864;
+    public const MAX_PART = 33_554_432;
 
     private readonly ZipInput $zip;
 
@@ -51,10 +56,11 @@ final class XlsxReader
     private array $parts = [];
 
     /**
-     * @param string|null       $tempDir      where a large string table is kept (default: the system temp directory)
-     * @param DateTimeZone|null $timezone     time zone of the dates read (default: PHP's)
-     * @param int               $stringMemory bytes of shared strings kept in memory before they move to disk
-     * @param int               $maxPartBytes the most a sheet may expand to
+     * @param string|null       $tempDir       where a large string table is kept (default: the system temp directory)
+     * @param DateTimeZone|null $timezone      time zone of the dates read (default: PHP's)
+     * @param int               $stringMemory  bytes of shared strings kept in memory before they move to disk
+     * @param int               $maxPartBytes  the most one sheet, or the string table, may expand to
+     * @param int               $maxTotalBytes the most the whole file may expand to
      */
     public function __construct(
         string $path,
@@ -62,12 +68,13 @@ final class XlsxReader
         ?DateTimeZone $timezone = null,
         int $stringMemory = self::DEFAULT_STRING_MEMORY,
         private readonly int $maxPartBytes = self::DEFAULT_MAX_PART_BYTES,
+        int $maxTotalBytes = self::DEFAULT_MAX_TOTAL_BYTES,
     ) {
-        if ($stringMemory < 0 || $maxPartBytes < 1) {
+        if ($stringMemory < 0 || $maxPartBytes < 1 || $maxTotalBytes < 1) {
             throw new InvalidArgumentException('Memory and size limits must be positive.');
         }
 
-        $this->zip = new ZipInput($path);
+        $this->zip = new ZipInput($path, $maxTotalBytes);
 
         $workbook = null;
 
@@ -105,6 +112,10 @@ final class XlsxReader
             if ($name === 'workbookPr') {
                 $date1904 = in_array(Xml::attributes($raw)['date1904'] ?? '0', ['1', 'true'], true);
             } elseif ($name === 'sheet') {
+                if (count($found) >= Xml::MAX_ITEMS) {
+                    throw new RuntimeException('The workbook has too many sheets: ' . $path);
+                }
+
                 $attributes = Xml::attributes($raw);
                 $id         = null;
 
@@ -192,6 +203,10 @@ final class XlsxReader
         foreach (Xml::document($this->zip->contents($file, self::MAX_PART)) as [$kind, $name, $raw]) {
             if ($kind === 0 || $name !== 'Relationship') {
                 continue;
+            }
+
+            if (count($out) >= Xml::MAX_ITEMS) {
+                throw new RuntimeException('The file has too many relationships.');
             }
 
             $attributes = Xml::attributes($raw);

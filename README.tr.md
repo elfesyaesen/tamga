@@ -158,7 +158,30 @@ Eksik bir başlık, `nullable` olmayan bir sütundaki boş hücre ya da başka t
 
 Satırlar dosya okunurken gelir; sağlama toplamı (checksum) ise ancak sonda karşılaştırılabilir. Sonuna kadar giden bir döngü bu yüzden doğrulanmıştır ve bozukluk istisna fırlatır; yarıda bıraktığınız bir döngünün satırları doğrulanmamıştır. Dosyanın sağlam olduğu bilinmeden hiçbir satır işlenmemeliyse önce `$book->verify()` çağırın (hızlıdır, yalnızca sıkıştırmayı açar) ya da içe aktarmayı bir veritabanı transaction'ı içinde yapın.
 
-Kullanıcıların yüklediği dosyalarda bir sayfanın ne kadar açılabileceğini sınırlayın: `new XlsxReader($path, maxPartBytes: 500_000_000)`.
+Küçük bir dosya devasa boyuta açılabilir. Kullanıcıların yüklediği dosyalarda dosya boyutunu kendiniz denetleyin ve sınırları düşürün:
+
+```php
+$book = new XlsxReader($path, maxPartBytes: 200_000_000, maxTotalBytes: 300_000_000);
+```
+
+| Sınır | Varsayılan |
+|---|---|
+| Tek sayfa, açılmış hali (`maxPartBytes`) | 16 GiB |
+| Dosyanın tamamı, açılmış hali (`maxTotalBytes`) | 32 GiB |
+| Paylaşımlı metinler, açılmış hali | 1 GiB ya da daha düşükse `maxPartBytes` |
+| Tek satırın XML'i | 16 MiB |
+| Satırdaki hücre, sayfadaki satır sayısı | Excel'in kendi sınırları |
+
+DOCTYPE bildirimleri ve harici varlıklar reddedilir, şifreli parçalar ve bilinmeyen sıkıştırma yöntemleri istisna fırlatır ve dosyadan gelen bir adla diske hiçbir şey çıkarılmaz.
+
+### Desteklenen ZIP özellikleri
+
+| | Yazma | Okuma |
+|---|---|---|
+| ZIP | Var | Var |
+| ZIP64 (4 GiB ve üzeri, 64-bit PHP) | Var, gerektiğinde | Var |
+| Deflate ve sıkıştırmasız girdiler | Var | Var |
+| Parola korumalı dosyalar | Yok | Yok |
 
 ### Okurken bilmekte fayda var
 

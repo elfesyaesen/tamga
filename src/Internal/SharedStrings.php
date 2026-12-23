@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tamga\Internal;
 
+use Generator;
 use RuntimeException;
 use Throwable;
 
@@ -24,6 +25,9 @@ final class SharedStrings
 
     /** Bytes a string takes in a PHP array besides its text, rounded up. */
     private const OVERHEAD = 64;
+
+    /** Bytes of strings collected between writes to the temporary file. */
+    private const WRITE_BUFFER = 1_048_576;
 
     /** Bytes of decoded groups kept in memory. */
     private const CACHE = 2_097_152;
@@ -175,7 +179,7 @@ final class SharedStrings
         }
 
         if ($this->file !== null && $this->strings !== []) {
-            $this->writeGroups([$this->strings]);
+            $this->writeGroups(array_chunk($this->strings, self::GROUP));
             $this->strings = [];
         }
     }
@@ -202,23 +206,22 @@ final class SharedStrings
             $plain   = true;
         }
 
-        $this->count  += count($strings);
-        $this->memory += strlen($xml) + self::OVERHEAD * count($strings);
-
         foreach ($strings as $string) {
-            $string          = (string) $string;
-            $this->strings[] = $plain ? $string : Xml::text($string);
-        }
+            $string          = $plain ? (string) $string : Xml::text((string) $string);
+            $this->strings[] = $string;
+            $this->memory   += self::OVERHEAD + strlen($string);
+            $this->count++;
 
-        if ($this->file !== null || $this->memory > $this->memoryLimit) {
-            $this->spill();
+            // Checked per string: a block may hold a million empty ones.
+            if ($this->memory > ($this->file === null ? $this->memoryLimit : self::WRITE_BUFFER)) {
+                $this->spill();
+            }
         }
     }
 
-    /** @return list<string> */
-    private function parse(string $xml, string $prefix): array
+    /** @return Generator<int, string> */
+    private function parse(string $xml, string $prefix): Generator
     {
-        $out      = [];
         $text     = '';
         $phonetic = false;
 
@@ -232,7 +235,7 @@ final class SharedStrings
                     if ($kind === 1) {
                         $text = '';
                     } else {
-                        $out[] = $kind === 2 ? '' : $text;
+                        yield $kind === 2 ? '' : $text;
                     }
                     break;
 
@@ -247,8 +250,6 @@ final class SharedStrings
                     break;
             }
         }
-
-        return $out;
     }
 
     /** Moves all complete groups to the temporary file. */
@@ -283,6 +284,9 @@ final class SharedStrings
 
         $this->strings = $rest;
         $this->writeGroups($groups);
+
+        // From now on this is a write buffer.
+        $this->memory = 0;
     }
 
     /** @param list<list<string>> $groups */

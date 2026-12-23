@@ -16,15 +16,18 @@ use RuntimeException;
  * - An entry is checked while it is read: it may not grow past its declared
  *   size, and at the end its size and CRC-32 must match. A reader that stops
  *   early gets no such guarantee for what it has read.
- * - Deflate expands at most about 1030:1, so feeding it 8 KB at a time
- *   bounds a single piece to about 8.4 MB, whatever the file claims.
+ * - Deflate expands at most about 1030:1, so feeding it 4 KB at a time
+ *   bounds a single piece to about 4.2 MB, whatever the file claims.
  * - Every read opens the file again and refuses a file that has changed.
  *
  * @internal
  */
 final class ZipInput
 {
-    private const MAX_DIRECTORY = 67_108_864;
+    private const MAX_DIRECTORY = 16_777_216;
+
+    /** Far more parts than any workbook has. */
+    private const MAX_ENTRIES = 65_536;
 
     private const END_SIZE = 22;
 
@@ -35,7 +38,7 @@ final class ZipInput
     private const LIMIT32 = 0xFFFF_FFFF;
 
     /** Bytes read from the file at a time; lowered only by tests. */
-    private int $chunk = 8_192;
+    private int $chunk = 4_096;
 
     private readonly int $fileSize;
 
@@ -44,7 +47,8 @@ final class ZipInput
     /** @var array<string, array{name: string, offset: int, compressed: int, size: int, crc: int, method: int, flags: int}> by lower-cased name */
     private array $entries = [];
 
-    public function __construct(private readonly string $path)
+    /** @param int $maxTotal the most all parts together may expand to */
+    public function __construct(private readonly string $path, int $maxTotal = PHP_INT_MAX)
     {
         if (!is_file($path)) {
             throw new InvalidArgumentException('File not found: ' . $path);
@@ -60,6 +64,17 @@ final class ZipInput
             $this->readDirectory($file);
         } finally {
             fclose($file);
+        }
+
+        // Declared sizes can be trusted here: `read()` stops at them.
+        $left = $maxTotal;
+
+        foreach ($this->entries as $entry) {
+            if ($entry['size'] > $left) {
+                throw $this->error(sprintf('the file expands to more than the limit of %d bytes', $maxTotal));
+            }
+
+            $left -= $entry['size'];
         }
     }
 
@@ -259,6 +274,10 @@ final class ZipInput
         $found     = 0;
 
         for ($p = 0; $p < $size; $found++) {
+            if ($found >= self::MAX_ENTRIES) {
+                throw $this->error('the file has too many parts');
+            }
+
             if ($size - $p < 46 || substr($directory, $p, 4) !== "PK\x01\x02") {
                 throw $this->error('the ZIP directory is damaged');
             }

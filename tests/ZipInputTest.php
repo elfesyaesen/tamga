@@ -204,12 +204,101 @@ final class ZipInputTest extends ReaderTestCase
 
     public function testEndlessRowIsRefused(): void
     {
-        $file = $this->package('<row r="1"><c r="A1" t="str"><v>' . str_repeat('a', 80_000_000) . '</v></c></row>');
+        $file = $this->package('<row r="1"><c r="A1" t="str"><v>' . str_repeat('a', 40_000_000) . '</v></c></row>');
 
         $this->expectException(RuntimeException::class);
         $this->expectExceptionMessage('a row is too long');
 
         $this->read($file);
+    }
+
+    /** @return iterable<string, array{array<string, string>, string}> */
+    public static function floods(): iterable
+    {
+        $sheet = static fn (string $rows): array => ['xl/worksheets/sheet1.xml' => '<worksheet><sheetData>' . $rows . '</sheetData></worksheet>'];
+
+        yield 'cells in a row' => [$sheet('<row r="1">' . str_repeat('<c r="A1"/>', 1_300_000) . '</row>'), 'too many cells'];
+        yield 'cells without references' => [$sheet('<row r="1">' . str_repeat('<c/>', 3_000_000) . '</row>'), 'too many cells'];
+        yield 'attributes' => [$sheet('<row r="1"' . str_repeat(' a=""', 20_000) . '/>'), 'Malformed XML'];
+        yield 'styles' => [['xl/styles.xml' => '<styleSheet><cellXfs>' . str_repeat('<xf/>', 1_500_000) . '</cellXfs></styleSheet>'], 'too many cell styles'];
+        yield 'tags' => [['xl/styles.xml' => '<styleSheet>' . str_repeat('<a/>', 2_100_000) . '</styleSheet>'], 'too many XML tags'];
+        yield 'sheets' => [['xl/workbook.xml' => '<workbook><sheets>' . str_repeat('<sheet r:id="rId1"/>', 100_000) . '</sheets></workbook>'], 'too many sheets'];
+        yield 'strings' => [['xl/sharedStrings.xml' => '<sst>' . str_repeat('<si/>', 3_000_000) . '<si></si></sst>'], ''];
+    }
+
+    /**
+     * Files of a few KB that used to take up to 1 GB.
+     *
+     * @param array<string, string> $parts
+     */
+    #[DataProvider('floods')]
+    public function testFloodsDoNotFillMemory(array $parts, string $message): void
+    {
+        $file = $this->package('<row r="1"><c r="A1" t="s"><v>0</v></c></row>', '', $parts);
+        self::assertLessThan(150_000, (int) filesize($file));
+
+        memory_reset_peak_usage();
+        $before = memory_get_usage();
+        $error  = '';
+
+        try {
+            $this->read($file);
+        } catch (RuntimeException $e) {
+            $error = $e->getMessage();
+        }
+
+        $message === '' ? self::assertSame('', $error) : self::assertStringContainsString($message, $error);
+        self::assertLessThan(80 * 1_048_576, memory_get_peak_usage() - $before);
+    }
+
+    public function testWidestRowIsRead(): void
+    {
+        $file = $this->package('<row r="1">' . str_repeat('<c><v>1</v></c>', 16_384) . '</row>');
+
+        self::assertCount(16_384, $this->read($file)[1]);
+    }
+
+    public function testMaxTotalBytes(): void
+    {
+        $file = $this->package('', parts: ['a.xml' => str_repeat('a', 6_000), 'b.xml' => str_repeat('b', 6_000)]);
+        new XlsxReader($file, maxTotalBytes: 20_000);
+
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage('expands to more than the limit of 11000 bytes');
+
+        new XlsxReader($file, maxTotalBytes: 11_000);
+    }
+
+    public function testUnsupportedCompression(): void
+    {
+        $file  = $this->withDeclaredSize('content', 7);
+        $bytes = (string) file_get_contents($file);
+        $at    = strpos($bytes, "PK\x01\x02");
+        self::assertIsInt($at);
+        file_put_contents($file, substr_replace($bytes, "\x0C\0", $at + 10, 2));
+
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage('unsupported compression method 12');
+
+        (new ZipInput($file))->contents('a.xml', 1_000);
+    }
+
+    public function testExternalAndEscapingRelationships(): void
+    {
+        $rel  = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet';
+        $rels = static fn (string $target): array => ['xl/_rels/workbook.xml.rels' => '<Relationships><Relationship Id="rId1" Type="' . $rel . '" ' . $target . '/></Relationships>'];
+
+        // `..` cannot leave the package: this is the part /xl/worksheets/sheet1.xml.
+        self::assertSame([1 => []], $this->read($this->package('<row r="1"/>', parts: $rels('Target="../../../xl/worksheets/sheet1.xml"'))));
+
+        foreach (['Target="file:///etc/passwd" TargetMode="External"' => 'missing', 'Target="../../etc/passwd"' => 'missing part etc/passwd'] as $target => $message) {
+            try {
+                $this->read($this->package('', parts: $rels($target)));
+                self::fail('Accepted: ' . $target);
+            } catch (RuntimeException $e) {
+                self::assertStringContainsString($message, $e->getMessage());
+            }
+        }
     }
 
     public function testMaxPartBytes(): void

@@ -56,6 +56,11 @@ final class SheetReader
 
     private const MAX_CACHED_DAYS = 8_192;
 
+    private const MAX_CACHED_ERRORS = 64;
+
+    /** A row shorter than this cannot have too many cells: `<c/>` takes 4 bytes. */
+    private const COUNT_CELLS_FROM = 4 * XlsxSheet::MAX_COLUMNS;
+
     private readonly DateTimeImmutable $midnight;
 
     /** @var array<int|string, DateTimeImmutable> by raw serial number; whole days only */
@@ -123,6 +128,11 @@ final class SheetReader
             foreach (explode($rowEnd, $block) as $xml) {
                 if ($xml === '') {
                     continue;   // after the last row
+                }
+
+                // Matching a row takes memory for every cell, so count them first.
+                if (strlen($xml) > self::COUNT_CELLS_FROM && substr_count($xml, '<' . $prefix . 'c') > XlsxSheet::MAX_COLUMNS) {
+                    throw $this->error('', 'the row after row ' . $number . ' has too many cells');
                 }
 
                 $start = strpos($xml, '>');
@@ -455,10 +465,22 @@ final class SheetReader
                 '0', 'false' => false,
                 default      => throw $this->error($ref, 'invalid boolean "' . $value . '"'),
             },
-            'e'     => $this->errors[$value] ??= new CellError(Xml::text($value)),
+            'e'     => $this->errors[$value] ?? $this->cellError($value),
             'd'     => $this->isoDate($value, $ref),
             default => throw $this->error($ref, 'unknown cell type "' . $type . '"'),
         };
+    }
+
+    private function cellError(string $value): CellError
+    {
+        $error = new CellError(Xml::text($value));
+
+        // Excel has about a dozen; do not let a file fill memory with others.
+        if (count($this->errors) < self::MAX_CACHED_ERRORS) {
+            $this->errors[$value] = $error;
+        }
+
+        return $error;
     }
 
     private function shared(string $number, string $ref): string

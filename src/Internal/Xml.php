@@ -21,7 +21,16 @@ use RuntimeException;
 final class Xml
 {
     /** The most that may be buffered while waiting for the end of a row, a string or a comment. */
-    public const MAX_PIECE = 67_108_864;
+    public const MAX_PIECE = 16_777_216;
+
+    /** The most sheets, styles or relationships a file may list; Excel itself stops at about 65,000 styles. */
+    public const MAX_ITEMS = 65_536;
+
+    /** Tags in the workbook, its relationships or its styles: bounds the time a few KB of junk can take. */
+    private const MAX_TAGS = 2_000_000;
+
+    /** The longest attribute list of one tag: a short one is all these files need. */
+    private const MAX_ATTRIBUTES = 65_536;
 
     private const NAME = '[A-Za-z_\x80-\xFF][\w:.\x80-\xFF-]*+';
 
@@ -136,6 +145,10 @@ final class Xml
 
         self::assertUtf8($clean);
 
+        if (substr_count($clean, '<') > self::MAX_TAGS) {
+            throw new RuntimeException('A part of the workbook has too many XML tags.');
+        }
+
         foreach (self::tags($clean) as [$kind, $name, $attributes, $text]) {
             yield [$kind, self::local($name), $attributes, $text];
         }
@@ -145,6 +158,10 @@ final class Xml
     public static function attributes(string $raw): array
     {
         $out = [];
+
+        if (strlen($raw) > self::MAX_ATTRIBUTES) {
+            throw new RuntimeException('Malformed XML: a tag has too many attributes.');
+        }
 
         if ($raw !== '' && preg_match_all('~([^\s=]++)\s*+=\s*+(?|"([^"]*+)"|\'([^\']*+)\')~', $raw, $m, PREG_SET_ORDER) > 0) {
             foreach ($m as [, $name, $value]) {

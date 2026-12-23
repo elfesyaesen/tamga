@@ -158,7 +158,30 @@ A missing header, an empty cell in a column that is not `nullable` or a value of
 
 Rows arrive while the file is being read, and its checksum can only be compared at the end. A loop that runs to its end has therefore been verified, and damage raises an exception; the rows of a loop you leave early have not been verified. When no row may be processed before the file is known to be intact, call `$book->verify()` first (it is quick: it only decompresses) or import inside a database transaction.
 
-For uploads, limit how far a sheet may expand: `new XlsxReader($path, maxPartBytes: 500_000_000)`.
+A small file can expand enormously. For uploads, check the size of the file yourself and lower the limits:
+
+```php
+$book = new XlsxReader($path, maxPartBytes: 200_000_000, maxTotalBytes: 300_000_000);
+```
+
+| Limit | Default |
+|---|---|
+| One sheet, unpacked (`maxPartBytes`) | 16 GiB |
+| The whole file, unpacked (`maxTotalBytes`) | 32 GiB |
+| Shared strings, unpacked | 1 GiB, or `maxPartBytes` if lower |
+| XML of one row | 16 MiB |
+| Cells in a row, rows in a sheet | Excel's own limits |
+
+Document type declarations and external entities are refused, encrypted parts and unknown compression methods raise an exception, and nothing is ever extracted under a name taken from the file.
+
+### Supported ZIP features
+
+| | Writing | Reading |
+|---|---|---|
+| ZIP | Yes | Yes |
+| ZIP64 (4 GiB or more, 64-bit PHP) | Yes, when needed | Yes |
+| Deflate and stored entries | Yes | Yes |
+| Password-protected files | No | No |
 
 ### Good to know when reading
 
