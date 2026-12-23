@@ -6,7 +6,7 @@ namespace Tamga;
 
 use ArrayAccess;
 use Closure;
-use LogicException;
+use Tamga\Exception\InvalidStateException;
 
 /**
  * Schema-based export: header, value and format are defined in one place.
@@ -106,7 +106,7 @@ final class Export
     public function writeTo(XlsxSheet $sheet): int
     {
         if ($this->columns === []) {
-            throw new LogicException('The schema has no columns.');
+            throw new InvalidStateException('The schema has no columns.');
         }
 
         $headerRow = $sheet->rowCount() + 1;

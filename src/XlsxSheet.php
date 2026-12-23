@@ -8,11 +8,11 @@ use BackedEnum;
 use DateTimeInterface;
 use DeflateContext;
 use HashContext;
-use InvalidArgumentException;
-use LogicException;
-use OverflowException;
-use RuntimeException;
 use Stringable;
+use Tamga\Exception\FileAccessException;
+use Tamga\Exception\InvalidStateException;
+use Tamga\Exception\InvalidValueException;
+use Tamga\Exception\LimitExceededException;
 use Tamga\Internal\DeflateSlot;
 use Tamga\Internal\StyleRegistry;
 use Tamga\Internal\Text;
@@ -51,7 +51,7 @@ use Throwable;
  *   Stringable         `(string)` as text
  *   null, ''           empty cell
  *   Cell               value + its own style
- *   anything else      InvalidArgumentException
+ *   anything else      InvalidValueException
  */
 final class XlsxSheet
 {
@@ -191,7 +191,7 @@ final class XlsxSheet
         $handle = $path === false ? false : fopen($path, 'wb');
 
         if ($path === false || $handle === false) {
-            throw new RuntimeException('Cannot open a temporary file in ' . $tempDir);
+            throw new FileAccessException('Cannot open a temporary file in ' . $tempDir);
         }
 
         $this->bodyPath     = $path;
@@ -222,7 +222,7 @@ final class XlsxSheet
         $this->assertOpen();
 
         if ($this->rowCount >= self::MAX_ROWS) {
-            throw new OverflowException('Row limit reached: ' . self::MAX_ROWS);
+            throw new LimitExceededException('Row limit reached: ' . self::MAX_ROWS);
         }
 
         $r            = $this->rowCount + 1;
@@ -251,7 +251,7 @@ final class XlsxSheet
         try {
             foreach ($cells as $value) {
                 if (++$c >= self::MAX_COLUMNS) {
-                    throw new OverflowException('Column limit reached: ' . self::MAX_COLUMNS);
+                    throw new LimitExceededException('Column limit reached: ' . self::MAX_COLUMNS);
                 }
 
                 $cellStyle = $columnStyles[$c] ?? $rowStyle;
@@ -297,7 +297,7 @@ final class XlsxSheet
                 // 32-bit PHP cannot write ZIP64: fail at the row that crosses the
                 // limit, not minutes later when the workbook is saved.
                 if (PHP_INT_SIZE < 8 && $this->bytes + strlen($xml) > self::MAX_SHEET_BYTES) {
-                    throw new OverflowException(sprintf(
+                    throw new LimitExceededException(sprintf(
                         'Sheet "%s" would exceed 4 GiB of XML at row %d, which needs ZIP64 and 64-bit PHP. Split the data across sheets or workbooks.',
                         $this->name,
                         $r,
@@ -369,11 +369,11 @@ final class XlsxSheet
 
         foreach ($widths as $column => $width) {
             if ($column < 0 || $column >= self::MAX_COLUMNS) {
-                throw new InvalidArgumentException('Invalid column: ' . $column);
+                throw new InvalidValueException('Invalid column: ' . $column);
             }
 
             if ($width <= 0 || $width > self::MAX_COLUMN_WIDTH) {
-                throw new InvalidArgumentException(sprintf('Column width must be greater than 0 and at most %d: %s', self::MAX_COLUMN_WIDTH, $width));
+                throw new InvalidValueException(sprintf('Column width must be greater than 0 and at most %d: %s', self::MAX_COLUMN_WIDTH, $width));
             }
 
             $this->fixedWidths[$column] = (float) $width;
@@ -388,7 +388,7 @@ final class XlsxSheet
         $this->assertOpen();
 
         if ($rows < 0 || $rows >= self::MAX_ROWS || $columns < 0 || $columns >= self::MAX_COLUMNS) {
-            throw new InvalidArgumentException('Invalid freeze range.');
+            throw new InvalidValueException('Invalid freeze range.');
         }
 
         $this->freezeRows    = $rows;
@@ -403,7 +403,7 @@ final class XlsxSheet
         $this->assertOpen();
 
         if ($headerRow < 1 || $headerRow > self::MAX_ROWS) {
-            throw new InvalidArgumentException('Invalid header row: ' . $headerRow);
+            throw new InvalidValueException('Invalid header row: ' . $headerRow);
         }
 
         $this->filterRow = $headerRow;
@@ -488,7 +488,7 @@ final class XlsxSheet
     public function streamTo(ZipOutput $zip, string $name): void
     {
         if (!$this->finished || $this->header === '') {
-            throw new LogicException('The sheet must be closed before it is streamed: ' . $this->name);
+            throw new InvalidStateException('The sheet must be closed before it is streamed: ' . $this->name);
         }
 
         clearstatcache(true, $this->bodyPath);
@@ -525,7 +525,7 @@ final class XlsxSheet
         $in = fopen($this->bodyPath, 'rb');
 
         if ($in === false) {
-            throw new RuntimeException('Cannot read the rows of sheet: ' . $this->name);
+            throw new FileAccessException('Cannot read the rows of sheet: ' . $this->name);
         }
 
         try {
@@ -533,7 +533,7 @@ final class XlsxSheet
                 $chunk = fread($in, self::READ_CHUNK);
 
                 if ($chunk === false) {
-                    throw new RuntimeException('Cannot read the rows of sheet: ' . $this->name);
+                    throw new FileAccessException('Cannot read the rows of sheet: ' . $this->name);
                 }
 
                 $zip->write($chunk);
@@ -571,7 +571,7 @@ final class XlsxSheet
         $out     = $context === false ? false : deflate_add($context, $data, $mode);
 
         if ($out === false) {
-            throw new RuntimeException('Deflate failed.');
+            throw new FileAccessException('Deflate failed.');
         }
 
         return $out;
@@ -602,7 +602,7 @@ final class XlsxSheet
     private function assertOpen(): void
     {
         if ($this->finished || !is_resource($this->body)) {
-            throw new LogicException('The sheet is closed (the workbook was saved) and cannot be changed: ' . $this->name);
+            throw new InvalidStateException('The sheet is closed (the workbook was saved) and cannot be changed: ' . $this->name);
         }
     }
 
@@ -617,12 +617,12 @@ final class XlsxSheet
             $data = deflate_add($this->deflate, $xml, $mode);
 
             if ($data === false) {
-                throw new RuntimeException('Cannot compress rows of sheet: ' . $this->name);
+                throw new FileAccessException('Cannot compress rows of sheet: ' . $this->name);
             }
         }
 
         if ($data !== '' && (!is_resource($this->body) || fwrite($this->body, $data) === false)) {
-            throw new RuntimeException('Cannot write rows of sheet: ' . $this->name);
+            throw new FileAccessException('Cannot write rows of sheet: ' . $this->name);
         }
     }
 
@@ -652,7 +652,7 @@ final class XlsxSheet
         $deflate = deflate_init(ZLIB_ENCODING_RAW, ['level' => $this->level]);
 
         if ($deflate === false) {
-            throw new RuntimeException('Cannot initialise deflate.');
+            throw new FileAccessException('Cannot initialise deflate.');
         }
 
         $this->deflate     = $deflate;
@@ -675,7 +675,7 @@ final class XlsxSheet
         // The buffer always holds the last row (see `row()`), and deflate_add()
         // needs input to flush: an empty sync flush returns nothing.
         if ($this->buffer === '') {
-            throw new LogicException('Cannot end the row stream of sheet ' . $this->name . ': nothing to flush it with.');
+            throw new InvalidStateException('Cannot end the row stream of sheet ' . $this->name . ': nothing to flush it with.');
         }
 
         $this->put($this->buffer, ZLIB_SYNC_FLUSH);
@@ -725,7 +725,7 @@ final class XlsxSheet
             return $this->text($ref, $c, (string) $value, $style);
         }
 
-        throw new InvalidArgumentException(sprintf('Unsupported cell value at %s: %s', $ref, get_debug_type($value)));
+        throw new InvalidValueException(sprintf('Unsupported cell value at %s: %s', $ref, get_debug_type($value)));
     }
 
     private function text(string $ref, int $c, string $value, Style $style): string

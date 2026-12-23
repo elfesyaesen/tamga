@@ -5,8 +5,11 @@ declare(strict_types=1);
 namespace Tamga\Internal;
 
 use Generator;
-use InvalidArgumentException;
-use RuntimeException;
+use Tamga\Exception\FileAccessException;
+use Tamga\Exception\InvalidFileException;
+use Tamga\Exception\InvalidValueException;
+use Tamga\Exception\LimitExceededException;
+use Tamga\Exception\UnsupportedFileException;
 
 /**
  * Minimal streaming ZIP reader: entries are inflated piece by piece.
@@ -51,7 +54,7 @@ final class ZipInput
     public function __construct(private readonly string $path, int $maxTotal = PHP_INT_MAX)
     {
         if (!is_file($path)) {
-            throw new InvalidArgumentException('File not found: ' . $path);
+            throw new InvalidValueException('File not found: ' . $path);
         }
 
         $file = $this->openFile();
@@ -71,7 +74,7 @@ final class ZipInput
 
         foreach ($this->entries as $entry) {
             if ($entry['size'] > $left) {
-                throw $this->error(sprintf('the file expands to more than the limit of %d bytes', $maxTotal));
+                throw $this->limit(sprintf('the file expands to more than the limit of %d bytes', $maxTotal));
             }
 
             $left -= $entry['size'];
@@ -110,15 +113,15 @@ final class ZipInput
         }
 
         if (($entry['flags'] & 1) !== 0) {
-            throw $this->error('part ' . $name . ' is encrypted');
+            throw $this->unsupported('part ' . $name . ' is encrypted');
         }
 
         if ($entry['method'] !== 0 && $entry['method'] !== 8) {
-            throw $this->error(sprintf('part %s uses unsupported compression method %d', $name, $entry['method']));
+            throw $this->unsupported(sprintf('part %s uses unsupported compression method %d', $name, $entry['method']));
         }
 
         if ($entry['size'] > $limit) {
-            throw $this->error(sprintf('part %s is larger than the limit of %d bytes', $name, $limit));
+            throw $this->limit(sprintf('part %s is larger than the limit of %d bytes', $name, $limit));
         }
 
         $file = $this->openFile();
@@ -127,7 +130,7 @@ final class ZipInput
             $stat = fstat($file);
 
             if ($stat === false || $stat['size'] !== $this->fileSize || $stat['mtime'] !== $this->modified) {
-                throw new RuntimeException('The file changed while it was being read: ' . $this->path);
+                throw new FileAccessException('The file changed while it was being read: ' . $this->path);
             }
 
             $this->seekData($file, $entry);
@@ -139,7 +142,7 @@ final class ZipInput
             $ended   = $inflate === null;
 
             if ($inflate === false) {
-                throw new RuntimeException('Cannot initialise zlib.');
+                throw new FileAccessException('Cannot initialise zlib.');
             }
 
             while ($left > 0) {
@@ -199,7 +202,7 @@ final class ZipInput
         $file = @fopen($this->path, 'rb');
 
         if ($file === false) {
-            throw new RuntimeException('Cannot open file: ' . $this->path);
+            throw new FileAccessException('Cannot open file: ' . $this->path);
         }
 
         return $file;
@@ -242,7 +245,7 @@ final class ZipInput
         $magic = $this->fileSize >= 8 ? $this->bytes($file, 0, 8) : '';
 
         if ($magic === "\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1") {
-            throw new RuntimeException('Not an .xlsx file: it is either password-protected or in the old .xls format: ' . $this->path);
+            throw new UnsupportedFileException('Not an .xlsx file: it is either password-protected or in the old .xls format: ' . $this->path);
         }
 
         $tailSize = min($this->fileSize, self::END_SIZE + 0xFFFF);
@@ -250,7 +253,7 @@ final class ZipInput
         $end      = $this->findEnd($tail);
 
         if ($end === null) {
-            throw new RuntimeException('Not an .xlsx file, or a truncated one: ' . $this->path);
+            throw new InvalidFileException('Not an .xlsx file, or a truncated one: ' . $this->path);
         }
 
         $endOffset = $this->fileSize - $tailSize + $end;
@@ -259,7 +262,7 @@ final class ZipInput
         $offset    = self::u32($tail, $end + 16);
 
         if (self::u16($tail, $end + 4) !== 0 && self::u16($tail, $end + 4) !== 0xFFFF) {
-            throw $this->error('multi-volume archives are not supported');
+            throw $this->unsupported('multi-volume archives are not supported');
         }
 
         if ($count === 0xFFFF || $size === self::LIMIT32 || $offset === self::LIMIT32) {
@@ -267,7 +270,7 @@ final class ZipInput
         }
 
         if ($size > self::MAX_DIRECTORY) {
-            throw $this->error('the ZIP directory is too large');
+            throw $this->limit('the ZIP directory is too large');
         }
 
         $directory = $this->bytes($file, $offset, $size);
@@ -275,7 +278,7 @@ final class ZipInput
 
         for ($p = 0; $p < $size; $found++) {
             if ($found >= self::MAX_ENTRIES) {
-                throw $this->error('the file has too many parts');
+                throw $this->limit('the file has too many parts');
             }
 
             if ($size - $p < 46 || substr($directory, $p, 4) !== "PK\x01\x02") {
@@ -424,7 +427,7 @@ final class ZipInput
         $data = stream_get_contents($file, $length);
 
         if ($data === false || strlen($data) !== $length) {
-            throw $this->error('the file cannot be read');
+            throw new FileAccessException('Cannot read file: ' . $this->path);
         }
 
         return $data;
@@ -451,8 +454,18 @@ final class ZipInput
         return PHP_INT_SIZE < 8 ? self::u32($data, $offset) : self::u32($data, $offset) | $high << 32;
     }
 
-    private function error(string $problem): RuntimeException
+    private function error(string $problem): InvalidFileException|UnsupportedFileException|LimitExceededException
     {
-        return new RuntimeException('Cannot read ' . $this->path . ': ' . $problem . '.');
+        return Problem::invalid($problem)->at($this->path);
+    }
+
+    private function unsupported(string $problem): InvalidFileException|UnsupportedFileException|LimitExceededException
+    {
+        return Problem::unsupported($problem)->at($this->path);
+    }
+
+    private function limit(string $problem): InvalidFileException|UnsupportedFileException|LimitExceededException
+    {
+        return Problem::limit($problem)->at($this->path);
     }
 }

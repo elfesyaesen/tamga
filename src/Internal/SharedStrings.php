@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Tamga\Internal;
 
 use Generator;
-use RuntimeException;
+use Tamga\Exception\FileAccessException;
 use Throwable;
 
 /**
@@ -105,7 +105,7 @@ final class SharedStrings
         $i = ctype_digit($number) ? (int) $number : -1;
 
         if ($i < 0 || $i >= $this->count) {
-            throw new RuntimeException('shared string ' . $number . ' does not exist');
+            throw Problem::invalid('shared string ' . $number . ' does not exist');
         }
 
         if ($this->file === null) {
@@ -135,7 +135,7 @@ final class SharedStrings
                 // The root tag, which may carry a namespace prefix.
                 if (preg_match('~^\s*<((?:[^\s:/>]+:)?)sst(?:\s[^>]*)?(/?)>~', $buffer, $m) !== 1) {
                     if (strlen($buffer) > 65_536) {
-                        throw new RuntimeException('Malformed shared strings.');
+                        throw Problem::invalid('Malformed shared strings.');
                     }
 
                     continue;
@@ -160,19 +160,19 @@ final class SharedStrings
                 $this->add(substr($buffer, 0, $last), $prefix);
                 $buffer = substr($buffer, $last);
             } elseif (strlen($buffer) > Xml::MAX_PIECE) {
-                throw new RuntimeException('A shared string is too long.');
+                throw Problem::limit('A shared string is too long.');
             }
         }
 
         if ($end === null) {
-            throw new RuntimeException('Malformed shared strings.');
+            throw Problem::invalid('Malformed shared strings.');
         }
 
         if ($end !== '') {
             $close = strpos($buffer, '</' . $prefix . 'sst');
 
             if ($close === false) {
-                throw new RuntimeException('The shared strings are truncated.');
+                throw Problem::invalid('The shared strings are truncated.');
             }
 
             $this->add(substr($buffer, 0, $close), $prefix);
@@ -227,7 +227,7 @@ final class SharedStrings
 
         foreach (Xml::tags($xml) as [$kind, $name, , $after]) {
             if ($kind === 1 && trim($after) !== '' && ($name === $prefix . 'si' || $name === $prefix . 'r')) {
-                throw new RuntimeException('Malformed shared string: text outside <t>.');
+                throw Problem::invalid('Malformed shared string: text outside <t>.');
             }
 
             switch ($name) {
@@ -259,14 +259,14 @@ final class SharedStrings
             $path = is_dir($this->tempDir) ? @tempnam($this->tempDir, 'xlsx') : false;
 
             if ($path === false) {
-                throw new RuntimeException('Cannot create a temporary file in ' . $this->tempDir);
+                throw new FileAccessException('Cannot create a temporary file in ' . $this->tempDir);
             }
 
             $this->path = $path;
             $file       = fopen($path, 'w+b');
 
             if ($file === false) {
-                throw new RuntimeException('Cannot write file: ' . $path);
+                throw new FileAccessException('Cannot write file: ' . $path);
             }
 
             $this->file = $file;
@@ -315,7 +315,7 @@ final class SharedStrings
         }
 
         if (@fwrite($this->file, $data) !== strlen($data)) {
-            throw new RuntimeException('Cannot write to the temporary file (disk full?): ' . $this->path);
+            throw new FileAccessException('Cannot write to the temporary file (disk full?): ' . $this->path);
         }
 
         $this->fileSize += strlen($data);
@@ -343,7 +343,7 @@ final class SharedStrings
         $lengths = strlen($data) === $size ? unpack('V16', $data) : false;
 
         if ($lengths === false) {
-            throw new RuntimeException('Cannot read the temporary file: ' . $this->path);
+            throw new FileAccessException('Cannot read the temporary file: ' . $this->path);
         }
 
         /** @var array<int, int> $lengths */

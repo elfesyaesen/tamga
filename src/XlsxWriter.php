@@ -4,9 +4,9 @@ declare(strict_types=1);
 
 namespace Tamga;
 
-use InvalidArgumentException;
-use LogicException;
-use RuntimeException;
+use Tamga\Exception\FileAccessException;
+use Tamga\Exception\InvalidStateException;
+use Tamga\Exception\InvalidValueException;
 use Tamga\Internal\DeflateSlot;
 use Tamga\Internal\StyleRegistry;
 use Tamga\Internal\Text;
@@ -32,7 +32,7 @@ use Tamga\Internal\ZipOutput;
  *
  * A workbook starts OPEN; `save()` or `writeTo()` CLOSES it, whether or not
  * it succeeds. After that `addSheet()`, `row()` and a second `save()` throw
- * a `LogicException`. Temporary files are always removed; an abandoned
+ * an `InvalidStateException`. Temporary files are always removed; an abandoned
  * workbook's sheets remove theirs in their destructor once nothing refers
  * to them. (The workbook's destructor does NOT close its sheets: a sheet
  * you still hold must not break because the workbook object went away.)
@@ -87,11 +87,11 @@ final class XlsxWriter
         $dir = $tempDir ?? sys_get_temp_dir();
 
         if (!is_dir($dir) || !is_writable($dir)) {
-            throw new InvalidArgumentException('Temporary directory is not writable: ' . $dir);
+            throw new InvalidValueException('Temporary directory is not writable: ' . $dir);
         }
 
         if ($compression < 0 || $compression > 9) {
-            throw new InvalidArgumentException('Compression level must be between 0 and 9, ' . $compression . ' given.');
+            throw new InvalidValueException('Compression level must be between 0 and 9, ' . $compression . ' given.');
         }
 
         $this->tempDir = $dir;
@@ -128,7 +128,7 @@ final class XlsxWriter
             $dir = dirname($path);
 
             if (!is_dir($dir) && !@mkdir($dir, 0775, true) && !is_dir($dir)) {
-                throw new RuntimeException('Cannot create directory: ' . $dir);
+                throw new FileAccessException('Cannot create directory: ' . $dir);
             }
 
             $tmp = $this->tempFile($dir);
@@ -137,7 +137,7 @@ final class XlsxWriter
                 $out = fopen($tmp, 'wb');
 
                 if ($out === false) {
-                    throw new RuntimeException('Cannot write file: ' . $tmp);
+                    throw new FileAccessException('Cannot write file: ' . $tmp);
                 }
 
                 try {
@@ -154,7 +154,7 @@ final class XlsxWriter
                 // `rename` replaces the target (on Windows too); deleting it
                 // first would leave a moment with no file at all.
                 if (!@rename($tmp, $path)) {
-                    throw new RuntimeException('Cannot move the file into place: ' . $path);
+                    throw new FileAccessException('Cannot move the file into place: ' . $path);
                 }
             } finally {
                 if (is_file($tmp)) {
@@ -177,7 +177,7 @@ final class XlsxWriter
     public function writeTo($stream): void
     {
         if (!is_resource($stream) || get_resource_type($stream) !== 'stream') {
-            throw new InvalidArgumentException('An open, writable stream is required.');
+            throw new InvalidValueException('An open, writable stream is required.');
         }
 
         $this->close();
@@ -202,7 +202,7 @@ final class XlsxWriter
         }
 
         if ($index < 0 || $index >= XlsxSheet::MAX_COLUMNS) {
-            throw new InvalidArgumentException('Invalid column: ' . $index);
+            throw new InvalidValueException('Invalid column: ' . $index);
         }
 
         $letters = '';
@@ -217,7 +217,7 @@ final class XlsxWriter
     private function assertOpen(): void
     {
         if ($this->closed) {
-            throw new LogicException('The workbook has already been saved and cannot be reused.');
+            throw new InvalidStateException('The workbook has already been saved and cannot be reused.');
         }
     }
 
@@ -226,7 +226,7 @@ final class XlsxWriter
         $this->assertOpen();
 
         if ($this->sheets === []) {
-            throw new LogicException('The workbook has no sheets.');
+            throw new InvalidStateException('The workbook has no sheets.');
         }
 
         $this->closed = true;
@@ -244,7 +244,7 @@ final class XlsxWriter
         $path = @tempnam($dir, 'xlsx');
 
         if ($path === false) {
-            throw new RuntimeException('Cannot create a temporary file in ' . $dir);
+            throw new FileAccessException('Cannot create a temporary file in ' . $dir);
         }
 
         return $path;

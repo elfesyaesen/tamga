@@ -48,6 +48,7 @@ One test opens a generated file in LibreOffice. It is skipped when `soffice` is 
 | `src/Style.php` | Immutable cell styles |
 | `src/XlsxReader.php`, `src/SheetReader.php` | The workbook reader; `SheetReader::rows()` is the hot path |
 | `src/Import.php` | The schema-first import API |
+| `src/Exception/` | The exceptions; every one implements `TamgaException` |
 | `src/Internal/` | ZIP writer and reader, XLSX package parts, XML scanner, string table, date detection |
 | `tests/` | PHPUnit tests; generated files are read back with an independent reader |
 
@@ -65,7 +66,7 @@ Classes in `src/Internal/` (namespace `Tamga\Internal`) and anything marked `@in
 - Every file starts with `declare(strict_types=1);`.
 - Code, comments and messages are written in English.
 - Public methods have precise types; use PHPDoc generics where PHP's types are not enough.
-- Exceptions should say what was wrong and where, for example the cell address (`B7`).
+- Throw only the exceptions of `src/Exception/`. Their messages should say what was wrong and where, for example the cell address (`B7`).
 - Changes to the hot path (`XlsxSheet::row()` and cell writing, `SheetReader::rows()`) should not slow it down. Measure a large file before and after.
 
 ## License

@@ -7,11 +7,11 @@ namespace Tamga;
 use Closure;
 use DateTimeImmutable;
 use Generator;
-use InvalidArgumentException;
-use LogicException;
+use Tamga\Exception\ImportException;
+use Tamga\Exception\InvalidStateException;
+use Tamga\Exception\InvalidValueException;
 use Tamga\Internal\ImportColumn;
 use Tamga\Internal\ImportType;
-use UnexpectedValueException;
 
 /**
  * Schema-based import, the counterpart of `Export`: columns are found by
@@ -30,8 +30,8 @@ use UnexpectedValueException;
  *
  * The order of the columns in the file does not matter and other columns are
  * ignored. A missing header, an empty cell in a column that is not nullable
- * or a value of another type raises an `UnexpectedValueException` that names
- * the cell. Empty rows are skipped.
+ * or a value of another type raises an `ImportException` that names the
+ * cell. Empty rows are skipped.
  */
 final class Import
 {
@@ -53,7 +53,7 @@ final class Import
     public function headerRow(int $row): self
     {
         if ($row < 1) {
-            throw new InvalidArgumentException('Invalid header row: ' . $row);
+            throw new InvalidValueException('Invalid header row: ' . $row);
         }
 
         $this->headerRow = $row;
@@ -110,7 +110,7 @@ final class Import
     public function rows(): Generator
     {
         if ($this->columns === []) {
-            throw new LogicException('The schema has no columns.');
+            throw new InvalidStateException('The schema has no columns.');
         }
 
         /** @var list<array{string, int, ImportType|Closure(mixed): mixed, bool, ImportColumn}>|null $plan */
@@ -172,14 +172,18 @@ final class Import
         }
 
         if ($plan === null) {
-            throw new UnexpectedValueException(sprintf('Sheet "%s" has no header row %d.', $this->sheet->name, $this->headerRow));
+            throw new ImportException(
+                sprintf('Sheet "%s" has no header row %d.', $this->sheet->name, $this->headerRow),
+                $this->sheet->name,
+                $this->headerRow,
+            );
         }
     }
 
     private function add(ImportColumn $column): self
     {
         if (isset($this->columns[$column->key])) {
-            throw new InvalidArgumentException('The schema already has a column "' . $column->key . '".');
+            throw new InvalidValueException('The schema already has a column "' . $column->key . '".');
         }
 
         $this->columns[$column->key] = $column;
@@ -209,14 +213,14 @@ final class Import
             $matches = $found[trim($column->header)] ?? [];
 
             if (count($matches) !== 1) {
-                throw new UnexpectedValueException(sprintf(
+                throw new ImportException(sprintf(
                     'Sheet "%s", row %d: %s "%s"; the headers are: %s.',
                     $this->sheet->name,
                     $this->headerRow,
                     $matches === [] ? 'no column' : 'more than one column',
                     $column->header,
                     implode(', ', array_map(strval(...), array_keys($found))),
-                ));
+                ), $this->sheet->name, $this->headerRow, null, $column->header);
             }
 
             $plan[] = [$column->key, $matches[0], $column->type, $column->nullable, $column];
@@ -262,15 +266,17 @@ final class Import
         return is_int($value) || (is_string($value) && is_numeric($value)) ? (float) $value : null;
     }
 
-    private function mismatch(ImportColumn $column, int $index, int $number, string $problem): UnexpectedValueException
+    private function mismatch(ImportColumn $column, int $index, int $number, string $problem): ImportException
     {
-        return new UnexpectedValueException(sprintf(
+        $letters = XlsxWriter::columnLetter($index);
+
+        return new ImportException(sprintf(
             '%s!%s%d (column "%s"): %s.',
             $this->sheet->name,
-            XlsxWriter::columnLetter($index),
+            $letters,
             $number,
             $column->header,
             $problem,
-        ));
+        ), $this->sheet->name, $number, $letters, $column->header);
     }
 }

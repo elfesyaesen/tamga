@@ -191,6 +191,40 @@ DOCTYPE bildirimleri ve harici varlıklar reddedilir, şifreli parçalar ve bili
 - Birleştirilmiş hücrelerde değer ilk hücrededir, diğerleri `null` gelir.
 - Desteklenmeyenler: `.xls`, `.xlsb` ve parola korumalı dosyalar.
 
+## Hata yönetimi
+
+Tamga'nın fırlattığı her istisna `Tamga\Exception\TamgaException` arayüzünü uygular; tek bir `catch` bütün kütüphaneyi kapsar. Sınıf, neyin yanlış gittiğini söyler:
+
+| İstisna | Anlamı | Türediği sınıf |
+|---|---|---|
+| `InvalidFileException` | Dosya bozuk ya da `.xlsx` değil | `RuntimeException` |
+| `UnsupportedFileException` | Parola korumalı, `.xls`, `.xlsb` … | `RuntimeException` |
+| `LimitExceededException` | Bir boyut ya da sayı sınırına ulaşıldı | `OverflowException` |
+| `ImportException` | Başlık ya da hücre şemaya uymuyor; `sheet`, `row`, `column` ve `header` bilgisini taşır | `UnexpectedValueException` |
+| `FileAccessException` | Dosya açılamıyor, okunamıyor ya da yazılamıyor | `RuntimeException` |
+| `InvalidValueException` | Tamga'nın kullanamayacağı bir parametre ya da hücre değeri veya var olmayan bir dosya | `InvalidArgumentException` |
+| `InvalidStateException` | Yanlış zamanda yapılan çağrı, örneğin `save()` sonrası yazmak | `LogicException` |
+
+```php
+use Tamga\Exception\ImportException;
+use Tamga\Exception\LimitExceededException;
+use Tamga\Exception\TamgaException;
+
+try {
+    foreach ($orders->rows() as $order) {
+        // …
+    }
+} catch (ImportException $e) {
+    echo "Row {$e->row}, column {$e->header}: {$e->getMessage()}";
+} catch (LimitExceededException) {
+    echo 'The file is too large.';
+} catch (TamgaException $e) {
+    echo 'The file could not be read.';
+}
+```
+
+Kendi closure ve iterator'larınızın fırlattığı istisnalar olduğu gibi iletilir.
+
 ## Sayı biçimleri ve stiller
 
 | Stil | Görünümü |
@@ -209,7 +243,7 @@ Ondalık ve binlik ayırıcılar dosyaya yazılmaz; Excel bunları okuyanın bö
 
 ## Bilmekte fayda var
 
-- Bir çalışma kitabı tek kullanımlıktır. `save()` ya da `writeTo()` çağrıldıktan sonra kapanır; yeni yazma denemeleri `LogicException` fırlatır.
+- Bir çalışma kitabı tek kullanımlıktır. `save()` ya da `writeTo()` çağrıldıktan sonra kapanır; yeni yazma denemeleri `InvalidStateException` fırlatır.
 - `save()` önce geçici bir dosyaya yazar, sonra onu hedefe taşır. Başarısız bir dışa aktarma yarım dosya bırakmaz.
 - Sayfa adları Excel kurallarına uyarlanır (en fazla 31 karakter, `[ ] : * ? / \` yok) ve tekilleştirilir.
 - Tarihler saat dilimi çevrilmeden, duvar saati olarak yazılır.

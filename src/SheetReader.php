@@ -7,8 +7,11 @@ namespace Tamga;
 use DateTimeImmutable;
 use DateTimeZone;
 use Generator;
-use RuntimeException;
+use Tamga\Exception\InvalidFileException;
+use Tamga\Exception\LimitExceededException;
+use Tamga\Exception\UnsupportedFileException;
 use Tamga\Internal\DateFormats;
+use Tamga\Internal\Problem;
 use Tamga\Internal\SharedStrings;
 use Tamga\Internal\Xml;
 use Tamga\Internal\ZipInput;
@@ -102,130 +105,136 @@ final class SheetReader
      */
     public function rows(): Generator
     {
-        $dates    = $this->dates ??= $this->stylesPart === null ? [] : DateFormats::read($this->zip->contents($this->stylesPart, XlsxReader::MAX_PART));
-        $checked  = $dates !== [];
-        $pool     = null;
-        $table    = $this->strings;
-        $columns  = $this->columns;
-        $pattern  = self::CELL_S_T;
-        $swapped  = false;
-        $number   = 0;
+        $number = 0;
 
-        foreach ($this->blocks() as [$block, $prefix, $rowEnd]) {
-            // Checked per block, so that most cells need no look at all.
-            $plain = !str_contains($block, '&') && !str_contains($block, '_x') && !str_contains($block, "\r");
+        try {
+            $dates    = $this->dates ??= $this->stylesPart === null ? [] : DateFormats::read($this->zip->contents($this->stylesPart, XlsxReader::MAX_PART));
+            $checked  = $dates !== [];
+            $pool     = null;
+            $table    = $this->strings;
+            $columns  = $this->columns;
+            $pattern  = self::CELL_S_T;
+            $swapped  = false;
 
-            if ($rowEnd === null) {
-                foreach ($this->scan($block, $prefix, $number, $dates) as $n => $row) {
-                    $number = $n;
+            foreach ($this->blocks() as [$block, $prefix, $rowEnd]) {
+                // Checked per block, so that most cells need no look at all.
+                $plain = !str_contains($block, '&') && !str_contains($block, '_x') && !str_contains($block, "\r");
 
-                    yield $n => $row;
+                if ($rowEnd === null) {
+                    foreach ($this->scan($block, $prefix, $number, $dates) as $n => $row) {
+                        $number = $n;
+
+                        yield $n => $row;
+                    }
+
+                    continue;
                 }
 
-                continue;
-            }
+                foreach (explode($rowEnd, $block) as $xml) {
+                    if ($xml === '') {
+                        continue;   // after the last row
+                    }
 
-            foreach (explode($rowEnd, $block) as $xml) {
-                if ($xml === '') {
-                    continue;   // after the last row
-                }
+                    // Matching a row takes memory for every cell, so count them first.
+                    if (strlen($xml) > self::COUNT_CELLS_FROM && substr_count($xml, '<' . $prefix . 'c') > XlsxSheet::MAX_COLUMNS) {
+                        throw Problem::limit('the row after row ' . $number . ' has too many cells')->at($this->name);
+                    }
 
-                // Matching a row takes memory for every cell, so count them first.
-                if (strlen($xml) > self::COUNT_CELLS_FROM && substr_count($xml, '<' . $prefix . 'c') > XlsxSheet::MAX_COLUMNS) {
-                    throw $this->error('', 'the row after row ' . $number . ' has too many cells');
-                }
+                    $start = strpos($xml, '>');
 
-                $start = strpos($xml, '>');
+                    // The usual row: `<row r="12" …>` followed by cells only.
+                    if ($start !== false && $xml[$start - 1] !== '/' && str_starts_with($xml, '<row r="')) {
+                        $n = (int) substr($xml, 8, 8);
 
-                // The usual row: `<row r="12" …>` followed by cells only.
-                if ($start !== false && $xml[$start - 1] !== '/' && str_starts_with($xml, '<row r="')) {
-                    $n = (int) substr($xml, 8, 8);
+                        if ($n > $number && $n <= XlsxSheet::MAX_ROWS && $xml[8 + strlen((string) $n)] === '"') {
+                            $ok = preg_match_all($pattern, $xml, $m, PREG_PATTERN_ORDER | PREG_UNMATCHED_AS_NULL, $start + 1);
 
-                    if ($n > $number && $n <= XlsxSheet::MAX_ROWS && $xml[8 + strlen((string) $n)] === '"') {
-                        $ok = preg_match_all($pattern, $xml, $m, PREG_PATTERN_ORDER | PREG_UNMATCHED_AS_NULL, $start + 1);
+                            if ($ok === false || $ok === 0 || $m[1][$ok - 1] !== null) {
+                                // Perhaps written with `t` before `s`; if so, go on that way.
+                                $other = $swapped ? self::CELL_S_T : self::CELL_T_S;
+                                $ok    = preg_match_all($other, $xml, $m, PREG_PATTERN_ORDER | PREG_UNMATCHED_AS_NULL, $start + 1);
 
-                        if ($ok === false || $ok === 0 || $m[1][$ok - 1] !== null) {
-                            // Perhaps written with `t` before `s`; if so, go on that way.
-                            $other = $swapped ? self::CELL_S_T : self::CELL_T_S;
-                            $ok    = preg_match_all($other, $xml, $m, PREG_PATTERN_ORDER | PREG_UNMATCHED_AS_NULL, $start + 1);
-
-                            if ($ok !== false && $ok > 0 && $m[1][$ok - 1] === null) {
-                                $pattern = $other;
-                                $swapped = !$swapped;
-                            } else {
-                                $ok = false;
-                            }
-                        }
-
-                        if ($ok !== false) {
-                            [, $letters, $styles, $types, $values] = $m;
-
-                            if ($swapped) {
-                                [$styles, $types] = [$types, $styles];
-                            }
-
-                            $row  = [];
-                            $next = 0;
-
-                            foreach ($letters as $i => $letter) {
-                                if ($letter === null) {
-                                    break;   // the match at the end
-                                }
-
-                                $c = $columns[$letter] ??= $this->columnIndex($letter);
-
-                                if ($c !== $next) {
-                                    if ($c < $next) {
-                                        throw $this->error($letter . $n, 'cells are out of order');
-                                    }
-
-                                    for (; $next < $c; $next++) {
-                                        $row[] = null;
-                                    }
-                                }
-
-                                $next++;
-                                $value = $values[$i];
-
-                                if ($value === null) {
-                                    $row[] = null;
-                                    continue;
-                                }
-
-                                $type = $types[$i];
-
-                                if ($type === null || $type === 'n') {
-                                    if (!is_numeric($value)) {
-                                        $row[] = $value === '' ? null : throw $this->error($letter . $n, 'invalid number "' . $value . '"');
-                                    } elseif ($checked && ($dates[(int) $styles[$i]] ?? throw $this->error($letter . $n, 'unknown cell style'))) {
-                                        $row[] = $this->days[$value] ?? $this->date($value);
-                                    } else {
-                                        $row[] = $value + 0;
-                                    }
-                                } elseif ($type === 's') {
-                                    $pool ??= $table->load();
-                                    $row[]  = $pool[$value] ?? $this->shared($value, $letter . $n);
-                                } elseif ($type === 'inlineStr' || $type === 'str') {
-                                    $row[] = $plain ? $value : Xml::text($value);
+                                if ($ok !== false && $ok > 0 && $m[1][$ok - 1] === null) {
+                                    $pattern = $other;
+                                    $swapped = !$swapped;
                                 } else {
-                                    $row[] = $this->other($type, $value, $letter . $n);
+                                    $ok = false;
                                 }
                             }
 
-                            $number = $n;
+                            if ($ok !== false) {
+                                [, $letters, $styles, $types, $values] = $m;
 
-                            yield $n => $row;
-                            continue;
+                                if ($swapped) {
+                                    [$styles, $types] = [$types, $styles];
+                                }
+
+                                $row  = [];
+                                $next = 0;
+
+                                foreach ($letters as $i => $letter) {
+                                    if ($letter === null) {
+                                        break;   // the match at the end
+                                    }
+
+                                    $c = $columns[$letter] ??= $this->columnIndex($letter);
+
+                                    if ($c !== $next) {
+                                        if ($c < $next) {
+                                            throw $this->error($letter . $n, 'cells are out of order');
+                                        }
+
+                                        for (; $next < $c; $next++) {
+                                            $row[] = null;
+                                        }
+                                    }
+
+                                    $next++;
+                                    $value = $values[$i];
+
+                                    if ($value === null) {
+                                        $row[] = null;
+                                        continue;
+                                    }
+
+                                    $type = $types[$i];
+
+                                    if ($type === null || $type === 'n') {
+                                        if (!is_numeric($value)) {
+                                            $row[] = $value === '' ? null : throw $this->error($letter . $n, 'invalid number "' . $value . '"');
+                                        } elseif ($checked && ($dates[(int) $styles[$i]] ?? throw $this->error($letter . $n, 'unknown cell style'))) {
+                                            $row[] = $this->days[$value] ?? $this->date($value);
+                                        } else {
+                                            $row[] = $value + 0;
+                                        }
+                                    } elseif ($type === 's') {
+                                        $pool ??= $table->load();
+                                        $row[]  = $pool[$value] ?? $this->shared($value, $letter . $n);
+                                    } elseif ($type === 'inlineStr' || $type === 'str') {
+                                        $row[] = $plain ? $value : Xml::text($value);
+                                    } else {
+                                        $row[] = $this->other($type, $value, $letter . $n);
+                                    }
+                                }
+
+                                $number = $n;
+
+                                yield $n => $row;
+                                continue;
+                            }
                         }
                     }
-                }
 
-                foreach ($this->scan($xml . $rowEnd, $prefix, $number, $dates) as $n => $row) {
-                    $number = $n;
+                    foreach ($this->scan($xml . $rowEnd, $prefix, $number, $dates) as $n => $row) {
+                        $number = $n;
 
-                    yield $n => $row;
+                        yield $n => $row;
+                    }
                 }
             }
+        } catch (Problem $e) {
+            // The XML scanner does not know where it is.
+            throw $e->at($this->name . ($number === 0 ? '' : ' after row ' . $number));
         }
     }
 
@@ -302,7 +311,7 @@ final class SheetReader
 
                 $buffer = '';
             } elseif (strlen($buffer) > Xml::MAX_PIECE) {
-                throw $this->error('', 'a row is too long');
+                throw Problem::limit('a row is too long')->at($this->name);
             }
         }
 
@@ -487,8 +496,8 @@ final class SheetReader
     {
         try {
             return $this->strings->get($number);
-        } catch (RuntimeException $e) {
-            throw $this->error($ref, $e->getMessage(), $e);
+        } catch (Problem $e) {
+            throw $e->at($this->name . '!' . $ref);
         }
     }
 
@@ -581,8 +590,8 @@ final class SheetReader
         return $this->columns[$letters] = $index - 1;
     }
 
-    private function error(string $ref, string $problem, ?RuntimeException $previous = null): RuntimeException
+    private function error(string $ref, string $problem): InvalidFileException|UnsupportedFileException|LimitExceededException
     {
-        return new RuntimeException(sprintf('Cannot read %s%s: %s.', $this->name, $ref === '' ? '' : '!' . $ref, $problem), 0, $previous);
+        return Problem::invalid($problem)->at($this->name . ($ref === '' ? '' : '!' . $ref));
     }
 }

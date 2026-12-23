@@ -6,7 +6,7 @@ namespace Tamga;
 
 use ArrayAccess;
 use Closure;
-use InvalidArgumentException;
+use Tamga\Exception\InvalidValueException;
 
 /**
  * One column of an `Export` schema: header + where the value comes from + style.
@@ -48,7 +48,7 @@ final readonly class Column
                 return $row[$name];
             }
 
-            throw new InvalidArgumentException(sprintf('Row has no key "%s" (column "%s").', $name, $this->header));
+            throw new InvalidValueException(sprintf('Row has no key "%s" (column "%s").', $name, $this->header));
         }
 
         if (is_object($row)) {
@@ -67,10 +67,10 @@ final readonly class Column
                 return $this->offsetOrFail($row, $name);
             }
 
-            throw new InvalidArgumentException(sprintf('Object has no property "%s" (column "%s").', $property, $this->header));
+            throw new InvalidValueException(sprintf('Object has no property "%s" (column "%s").', $property, $this->header));
         }
 
-        throw new InvalidArgumentException(sprintf('A row must be an array or an object, %s given (column "%s").', get_debug_type($row), $this->header));
+        throw new InvalidValueException(sprintf('A row must be an array or an object, %s given (column "%s").', get_debug_type($row), $this->header));
     }
 
     /**
@@ -88,7 +88,7 @@ final readonly class Column
         $header = $this->header;
 
         set_error_handler(static function () use ($name, $header): never {
-            throw new InvalidArgumentException(sprintf('Row has no key or property "%s" (column "%s").', $name, $header));
+            throw new InvalidValueException(sprintf('Row has no key or property "%s" (column "%s").', $name, $header));
         }, E_WARNING | E_NOTICE);
 
         try {

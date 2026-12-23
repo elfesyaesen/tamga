@@ -4,8 +4,6 @@ declare(strict_types=1);
 
 namespace Tamga\Internal;
 
-use RuntimeException;
-
 /**
  * Tells which cell styles show a number as a date.
  *
@@ -27,7 +25,7 @@ final class DateFormats
             if ($name === 'numFmts' || $name === 'cellXfs') {
                 $inside = $kind === 1 ? $name : '';
             } elseif (count($codes) > Xml::MAX_ITEMS || count($out) > Xml::MAX_ITEMS) {
-                throw new RuntimeException('The workbook has too many cell styles.');
+                throw Problem::limit('The workbook has too many cell styles.');
             } elseif ($name === 'numFmt' && $kind !== 0 && $inside === 'numFmts') {
                 $attributes = Xml::attributes($raw);
 

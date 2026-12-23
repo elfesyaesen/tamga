@@ -5,8 +5,9 @@ declare(strict_types=1);
 namespace Tamga;
 
 use DateTimeZone;
-use InvalidArgumentException;
-use RuntimeException;
+use Tamga\Exception\InvalidFileException;
+use Tamga\Exception\InvalidValueException;
+use Tamga\Internal\Problem;
 use Tamga\Internal\SharedStrings;
 use Tamga\Internal\Xml;
 use Tamga\Internal\ZipInput;
@@ -24,7 +25,8 @@ use Tamga\Internal\ZipInput;
  *
  * ── DAMAGED AND HOSTILE FILES ───────────────────────────────────────────
  *
- * Whatever cannot be read correctly raises a `RuntimeException`. Rows are
+ * Whatever cannot be read correctly raises an `InvalidFileException`,
+ * `UnsupportedFileException` or `LimitExceededException`. Rows are
  * handed out while the file is being read, so damage near the end shows after
  * the rows before it: call `verify()` first, or import in a transaction, when
  * that matters. A loop that is left early has not been verified.
@@ -71,11 +73,20 @@ final class XlsxReader
         int $maxTotalBytes = self::DEFAULT_MAX_TOTAL_BYTES,
     ) {
         if ($stringMemory < 0 || $maxPartBytes < 1 || $maxTotalBytes < 1) {
-            throw new InvalidArgumentException('Memory and size limits must be positive.');
+            throw new InvalidValueException('Memory and size limits must be positive.');
         }
 
         $this->zip = new ZipInput($path, $maxTotalBytes);
 
+        try {
+            $this->open($path, $tempDir, $timezone, $stringMemory);
+        } catch (Problem $e) {
+            throw $e->at($path);
+        }
+    }
+
+    private function open(string $path, ?string $tempDir, ?DateTimeZone $timezone, int $stringMemory): void
+    {
         $workbook = null;
 
         foreach ($this->relationships('') as [$type, $target]) {
@@ -86,7 +97,11 @@ final class XlsxReader
         }
 
         if ($workbook === null || !$this->zip->has($workbook)) {
-            throw new RuntimeException('Not an .xlsx file (no workbook inside): ' . $path);
+            throw new InvalidFileException('Not an .xlsx file (no workbook inside): ' . $path);
+        }
+
+        if (str_ends_with(strtolower($workbook), '.bin')) {
+            throw Problem::unsupported('it is in the binary .xlsb format');
         }
 
         $relationships = $this->relationships($workbook);
@@ -113,7 +128,7 @@ final class XlsxReader
                 $date1904 = in_array(Xml::attributes($raw)['date1904'] ?? '0', ['1', 'true'], true);
             } elseif ($name === 'sheet') {
                 if (count($found) >= Xml::MAX_ITEMS) {
-                    throw new RuntimeException('The workbook has too many sheets: ' . $path);
+                    throw Problem::limit('the workbook has too many sheets');
                 }
 
                 $attributes = Xml::attributes($raw);
@@ -126,7 +141,7 @@ final class XlsxReader
                     }
                 }
 
-                [$type, $target] = $relationships[$id ?? ''] ?? throw new RuntimeException('A sheet of the workbook is missing: ' . ($attributes['name'] ?? ''));
+                [$type, $target] = $relationships[$id ?? ''] ?? throw Problem::invalid('a sheet of the workbook is missing: ' . ($attributes['name'] ?? ''));
 
                 if ($type === 'worksheet') {   // not a chart sheet
                     $found[] = [Xml::unescape($attributes['name'] ?? ''), $target];
@@ -134,10 +149,10 @@ final class XlsxReader
             }
         }
 
-        $table = new SharedStrings($this->zip, $strings, $tempDir ?? sys_get_temp_dir(), $stringMemory, $maxPartBytes);
+        $table = new SharedStrings($this->zip, $strings, $tempDir ?? sys_get_temp_dir(), $stringMemory, $this->maxPartBytes);
 
         foreach ($found as [$name, $target]) {
-            $this->sheets[] = new SheetReader($name, $this->zip, $target, $table, $styles, $date1904, $maxPartBytes, $timezone);
+            $this->sheets[] = new SheetReader($name, $this->zip, $target, $table, $styles, $date1904, $this->maxPartBytes, $timezone);
             $this->parts[]  = $target;
         }
 
@@ -163,7 +178,7 @@ final class XlsxReader
             }
         }
 
-        throw new InvalidArgumentException(sprintf(
+        throw new InvalidValueException(sprintf(
             'The workbook has no sheet %s; its sheets are: %s.',
             is_int($sheet) ? 'number ' . $sheet : '"' . $sheet . '"',
             implode(', ', $this->sheetNames()),
@@ -172,8 +187,8 @@ final class XlsxReader
 
     /**
      * Decompresses every part the reader uses and compares its checksum,
-     * without parsing rows. Throws a `RuntimeException` when the file is
-     * damaged; use it when no row may be processed before that is known.
+     * without parsing rows. Throws an `InvalidFileException` when the file
+     * is damaged; use it when no row may be processed before that is known.
      */
     public function verify(): void
     {
@@ -206,7 +221,7 @@ final class XlsxReader
             }
 
             if (count($out) >= Xml::MAX_ITEMS) {
-                throw new RuntimeException('The file has too many relationships.');
+                throw Problem::limit('the file has too many relationships');
             }
 
             $attributes = Xml::attributes($raw);

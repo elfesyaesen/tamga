@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Tamga\Internal;
 
 use Generator;
-use RuntimeException;
 
 /**
  * Small XML scanner for the parts of an .xlsx package.
@@ -63,7 +62,7 @@ final class Xml
                 if (str_starts_with($piece, "\xEF\xBB\xBF")) {
                     $piece = substr($piece, 3);
                 } elseif (str_starts_with($piece, "\xFF\xFE") || str_starts_with($piece, "\xFE\xFF") || str_contains(substr($piece, 0, 4), "\0")) {
-                    throw new RuntimeException('Only UTF-8 XML is supported.');
+                    throw Problem::unsupported('Only UTF-8 XML is supported.');
                 }
 
                 $start = false;
@@ -79,7 +78,7 @@ final class Xml
                 $held           = $rest . $held;
 
                 if (strlen($held) > self::MAX_PIECE) {
-                    throw new RuntimeException('Malformed XML: a comment or CDATA section is too long.');
+                    throw Problem::limit('Malformed XML: a comment or CDATA section is too long.');
                 }
             }
 
@@ -89,7 +88,7 @@ final class Xml
         }
 
         if (trim($held) !== '') {
-            throw new RuntimeException('Malformed XML: unexpected end.');
+            throw Problem::invalid('Malformed XML: unexpected end.');
         }
     }
 
@@ -109,7 +108,7 @@ final class Xml
 
         while ($offset < $length) {
             if (preg_match(self::TAG, $xml, $m, 0, $offset) !== 1) {
-                throw new RuntimeException('Malformed XML near "' . mb_scrub(substr($xml, $offset, 40), 'UTF-8') . '".');
+                throw Problem::invalid('Malformed XML near "' . mb_scrub(substr($xml, $offset, 40), 'UTF-8') . '".');
             }
 
             $offset += strlen($m[0]);
@@ -118,14 +117,14 @@ final class Xml
             if ($kind === 1) {
                 $open[] = $m[2];
             } elseif (($kind === 0 && ($m[3] !== '' || $m[4] !== '' || array_pop($open) !== $m[2])) || trim($m[5]) !== '') {
-                throw new RuntimeException('Malformed XML near "' . mb_scrub(substr($m[0], 0, 40), 'UTF-8') . '".');
+                throw Problem::invalid('Malformed XML near "' . mb_scrub(substr($m[0], 0, 40), 'UTF-8') . '".');
             }
 
             yield [$kind, $m[2], $m[3], $m[5]];
         }
 
         if ($open !== []) {
-            throw new RuntimeException('Malformed XML: <' . $open[count($open) - 1] . '> is truncated.');
+            throw Problem::invalid('Malformed XML: <' . $open[count($open) - 1] . '> is truncated.');
         }
     }
 
@@ -146,7 +145,7 @@ final class Xml
         self::assertUtf8($clean);
 
         if (substr_count($clean, '<') > self::MAX_TAGS) {
-            throw new RuntimeException('A part of the workbook has too many XML tags.');
+            throw Problem::limit('A part of the workbook has too many XML tags.');
         }
 
         foreach (self::tags($clean) as [$kind, $name, $attributes, $text]) {
@@ -160,7 +159,7 @@ final class Xml
         $out = [];
 
         if (strlen($raw) > self::MAX_ATTRIBUTES) {
-            throw new RuntimeException('Malformed XML: a tag has too many attributes.');
+            throw Problem::limit('Malformed XML: a tag has too many attributes.');
         }
 
         if ($raw !== '' && preg_match_all('~([^\s=]++)\s*+=\s*+(?|"([^"]*+)"|\'([^\']*+)\')~', $raw, $m, PREG_SET_ORDER) > 0) {
@@ -213,13 +212,13 @@ final class Xml
                 return mb_chr($code, 'UTF-8') ?: $m[0];
             },
             $text,
-        ) ?? throw new RuntimeException('Cannot decode text: ' . preg_last_error_msg());
+        ) ?? throw Problem::invalid('Cannot decode text: ' . preg_last_error_msg());
     }
 
     public static function assertUtf8(string $xml): void
     {
         if (!mb_check_encoding($xml, 'UTF-8')) {
-            throw new RuntimeException('The XML is not valid UTF-8.');
+            throw Problem::invalid('The XML is not valid UTF-8.');
         }
     }
 
@@ -234,21 +233,21 @@ final class Xml
                     'gt'    => '>',
                     'quot'  => '"',
                     'apos'  => "'",
-                    default => throw new RuntimeException('Unknown XML entity: ' . $m[0]),
+                    default => throw Problem::invalid('Unknown XML entity: ' . $m[0]),
                 },
                 isset($m[2]) => self::character((int) $m[2], $m[0]),
                 isset($m[1]) => self::character((int) hexdec($m[1]), $m[0]),
-                default      => throw new RuntimeException('Malformed XML: stray "&".'),
+                default      => throw Problem::invalid('Malformed XML: stray "&".'),
             },
             $text,
-        ) ?? throw new RuntimeException('Cannot decode text: ' . preg_last_error_msg());
+        ) ?? throw Problem::invalid('Cannot decode text: ' . preg_last_error_msg());
     }
 
     private static function character(int $code, string $reference): string
     {
         $char = $code === 0 ? false : mb_chr($code, 'UTF-8');
 
-        return $char === false ? throw new RuntimeException('Invalid character reference: ' . $reference) : $char;
+        return $char === false ? throw Problem::invalid('Invalid character reference: ' . $reference) : $char;
     }
 
     /** @return array{string, string} resolved XML, and the rest from an unfinished construct on */
@@ -267,7 +266,7 @@ final class Xml
                 str_starts_with($head, '<!--') => ['<!--', '-->'],
                 $head === '<![CDATA['          => ['<![CDATA[', ']]>'],
                 str_starts_with('<!--', $head), str_starts_with('<![CDATA[', $head) => ['', ''],   // cut off
-                default => throw new RuntimeException('Document type declarations are not allowed.'),
+                default => throw Problem::invalid('Document type declarations are not allowed.'),
             };
 
             $end = $open === '' ? false : strpos($xml, $close, $at + strlen($open));
@@ -281,7 +280,7 @@ final class Xml
             if ($open === '<![CDATA[') {
                 $out .= htmlspecialchars($body, ENT_XML1 | ENT_NOQUOTES | ENT_SUBSTITUTE, 'ISO-8859-1');
             } elseif (preg_match('/^xml\s.*?encoding\s*=\s*["\']([^"\']+)/s', $body, $e) === 1 && !in_array(strtolower($e[1]), ['utf-8', 'utf8', 'us-ascii'], true)) {
-                throw new RuntimeException('Only UTF-8 XML is supported, ' . $e[1] . ' found.');
+                throw Problem::unsupported('Only UTF-8 XML is supported, ' . $e[1] . ' found.');
             }
 
             $offset = $end + strlen($close);

@@ -4,7 +4,8 @@ declare(strict_types=1);
 
 namespace Tamga;
 
-use InvalidArgumentException;
+use Tamga\Exception\InvalidValueException;
+
 
 /**
  * Immutable cell style: bold + number format.
@@ -120,11 +121,11 @@ final readonly class Style
     public static function format(string $code): self
     {
         if ($code === '' || strlen($code) > self::MAX_PATTERN_LENGTH) {
-            throw new InvalidArgumentException('A format code must be 1–255 bytes long.');
+            throw new InvalidValueException('A format code must be 1–255 bytes long.');
         }
 
         if (!mb_check_encoding($code, 'UTF-8') || preg_match('/[\x00-\x1F\x7F]/', $code) === 1) {
-            throw new InvalidArgumentException('A format code must be valid UTF-8 without control characters.');
+            throw new InvalidValueException('A format code must be valid UTF-8 without control characters.');
         }
 
         self::sections($code);   // validates quotes, brackets and sections
@@ -272,7 +273,7 @@ final readonly class Style
                 $close = strpos($code, $ch === '"' ? '"' : ']', $i + 1);
 
                 if ($close === false) {
-                    throw new InvalidArgumentException(sprintf('Unclosed %s in format code: %s', $ch === '"' ? 'quote' : 'bracket', $code));
+                    throw new InvalidValueException(sprintf('Unclosed %s in format code: %s', $ch === '"' ? 'quote' : 'bracket', $code));
                 }
 
                 $current .= substr($code, $i, $close - $i + 1);
@@ -290,7 +291,7 @@ final readonly class Style
         $sections[] = $current;
 
         if (count($sections) > self::MAX_SECTIONS) {
-            throw new InvalidArgumentException('A format code has at most 4 sections separated by ";": ' . $code);
+            throw new InvalidValueException('A format code has at most 4 sections separated by ";": ' . $code);
         }
 
         return $sections;
@@ -304,7 +305,7 @@ final readonly class Style
     private static function validPattern(string $pattern): string
     {
         if ($pattern === '' || strlen($pattern) > self::MAX_PATTERN_LENGTH) {
-            throw new InvalidArgumentException('A date pattern must be 1–255 characters long.');
+            throw new InvalidValueException('A date pattern must be 1–255 characters long.');
         }
 
         return $pattern;

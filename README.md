@@ -191,6 +191,40 @@ Document type declarations and external entities are refused, encrypted parts an
 - Of merged cells, the first one has the value and the others are `null`.
 - Not supported: `.xls`, `.xlsb` and password-protected files.
 
+## Error handling
+
+Every exception Tamga throws implements `Tamga\Exception\TamgaException`, so one `catch` covers the whole library. The class tells what went wrong:
+
+| Exception | Meaning | Extends |
+|---|---|---|
+| `InvalidFileException` | The file is damaged or not an `.xlsx` file | `RuntimeException` |
+| `UnsupportedFileException` | Password-protected, `.xls`, `.xlsb` … | `RuntimeException` |
+| `LimitExceededException` | A size or count limit was reached | `OverflowException` |
+| `ImportException` | A header or a cell does not match the schema; has `sheet`, `row`, `column` and `header` | `UnexpectedValueException` |
+| `FileAccessException` | A file cannot be opened, read or written | `RuntimeException` |
+| `InvalidValueException` | An argument or cell value Tamga cannot use, or a missing file | `InvalidArgumentException` |
+| `InvalidStateException` | A call at the wrong time, such as writing after `save()` | `LogicException` |
+
+```php
+use Tamga\Exception\ImportException;
+use Tamga\Exception\LimitExceededException;
+use Tamga\Exception\TamgaException;
+
+try {
+    foreach ($orders->rows() as $order) {
+        // …
+    }
+} catch (ImportException $e) {
+    echo "Row {$e->row}, column {$e->header}: {$e->getMessage()}";
+} catch (LimitExceededException) {
+    echo 'The file is too large.';
+} catch (TamgaException $e) {
+    echo 'The file could not be read.';
+}
+```
+
+Exceptions thrown by your own closures and iterators are passed on unchanged.
+
 ## Number formats and styles
 
 | Style | Displays as |
@@ -209,7 +243,7 @@ Document type declarations and external entities are refused, encrypted parts an
 
 ## Good to know
 
-- A workbook is single-use. After `save()` or `writeTo()` it is closed, and further writes throw a `LogicException`.
+- A workbook is single-use. After `save()` or `writeTo()` it is closed, and further writes throw an `InvalidStateException`.
 - `save()` writes to a temporary file and renames it into place, so a failed export never leaves a half-written file.
 - Sheet names are adjusted to Excel's rules (at most 31 characters, no `[ ] : * ? / \`) and made unique.
 - Dates are written as wall-clock time, without time-zone conversion.

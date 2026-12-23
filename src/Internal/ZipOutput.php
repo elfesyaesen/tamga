@@ -6,9 +6,9 @@ namespace Tamga\Internal;
 
 use DeflateContext;
 use HashContext;
-use LogicException;
-use OverflowException;
-use RuntimeException;
+use Tamga\Exception\FileAccessException;
+use Tamga\Exception\InvalidStateException;
+use Tamga\Exception\LimitExceededException;
 
 /**
  * Minimal streaming ZIP writer: entries are compressed while they are
@@ -28,7 +28,7 @@ use RuntimeException;
  *   the directory and the entry count switch to ZIP64 when they outgrow
  *   their fields. Smaller archives are plain ZIP, because some readers
  *   handle ZIP64 badly. A streamed entry that was not announced as large
- *   but grows past 4 GiB is refused with an `OverflowException` rather than
+ *   but grows past 4 GiB is refused with a `LimitExceededException` rather than
  *   written corrupt.
  *
  * @internal
@@ -144,7 +144,7 @@ final class ZipOutput
 
         if ($this->level === 0) {
             if ($crc === null || $size === null) {
-                throw new LogicException('A stored entry needs its CRC-32 and size up front.');
+                throw new InvalidStateException('A stored entry needs its CRC-32 and size up front.');
             }
 
             $zip64 = $this->needsZip64($size);
@@ -161,7 +161,7 @@ final class ZipOutput
         $deflate = deflate_init(ZLIB_ENCODING_RAW, ['level' => $this->level]);
 
         if ($deflate === false) {
-            throw new RuntimeException('Cannot initialise deflate.');
+            throw new FileAccessException('Cannot initialise deflate.');
         }
 
         $flags         = self::FLAG_UTF8 | self::FLAG_DESCRIPTOR;
@@ -182,7 +182,7 @@ final class ZipOutput
         $this->assertNoOpenEntry();
 
         if ($this->level === 0) {
-            throw new LogicException('A deflated entry cannot be added to a stored archive.');
+            throw new InvalidStateException('A deflated entry cannot be added to a stored archive.');
         }
 
         $offset           = $this->offset;
@@ -197,7 +197,7 @@ final class ZipOutput
     public function write(string $data): void
     {
         if ($this->open === null) {
-            throw new LogicException('No entry is open.');
+            throw new InvalidStateException('No entry is open.');
         }
 
         if ($data === '') {
@@ -222,7 +222,7 @@ final class ZipOutput
         $chunk = deflate_add($this->deflate, $data, ZLIB_NO_FLUSH);
 
         if ($chunk === false) {
-            throw new RuntimeException('Deflate failed.');
+            throw new FileAccessException('Deflate failed.');
         }
 
         $this->put($chunk);
@@ -234,7 +234,7 @@ final class ZipOutput
         $open = $this->open;
 
         if ($open === null) {
-            throw new LogicException('No entry is open.');
+            throw new InvalidStateException('No entry is open.');
         }
 
         $crc = $open['crc'];
@@ -243,7 +243,7 @@ final class ZipOutput
             $chunk = deflate_add($this->deflate, '', ZLIB_FINISH);
 
             if ($chunk === false) {
-                throw new RuntimeException('Deflate failed.');
+                throw new FileAccessException('Deflate failed.');
             }
 
             $this->put($chunk);
@@ -260,7 +260,7 @@ final class ZipOutput
                 ? pack('VVPP', 0x0807_4B50, $crc, $this->compressed, $this->size)
                 : pack('VVVV', 0x0807_4B50, $crc, $this->compressed, $this->size));
         } elseif ($open['expected'] !== $this->size) {
-            throw new LogicException(sprintf('Entry %s: %d bytes announced, %d written.', $open['name'], $open['expected'] ?? 0, $this->size));
+            throw new InvalidStateException(sprintf('Entry %s: %d bytes announced, %d written.', $open['name'], $open['expected'] ?? 0, $this->size));
         }
 
         $this->record($open['name'], $open['flags'], $open['method'], $crc, $this->compressed, $open['total'] ?? $this->size, $open['offset'], $open['zip64']);
@@ -472,13 +472,13 @@ final class ZipOutput
     private function assertZip64(): void
     {
         if (PHP_INT_SIZE < 8) {
-            throw new OverflowException('The workbook needs ZIP64 (4 GiB or more), which requires 64-bit PHP.');
+            throw new LimitExceededException('The workbook needs ZIP64 (4 GiB or more), which requires 64-bit PHP.');
         }
     }
 
-    private function unannounced(string $name): OverflowException
+    private function unannounced(string $name): LimitExceededException
     {
-        return new OverflowException(sprintf('Entry %s reached 4 GiB without being announced as large; pass its size to begin().', $name));
+        return new LimitExceededException(sprintf('Entry %s reached 4 GiB without being announced as large; pass its size to begin().', $name));
     }
 
     private function deflateAll(string $data): string
@@ -487,7 +487,7 @@ final class ZipOutput
         $compressed = $context === false ? false : deflate_add($context, $data, ZLIB_FINISH);
 
         if ($compressed === false) {
-            throw new RuntimeException('Deflate failed.');
+            throw new FileAccessException('Deflate failed.');
         }
 
         return $compressed;
@@ -501,7 +501,7 @@ final class ZipOutput
             $written = fwrite($this->out, $done === 0 ? $bytes : substr($bytes, $done));
 
             if ($written === false || $written === 0) {
-                throw new RuntimeException('Cannot write the workbook to its destination.');
+                throw new FileAccessException('Cannot write the workbook to its destination.');
             }
         }
 
@@ -511,7 +511,7 @@ final class ZipOutput
     private function assertNoOpenEntry(): void
     {
         if ($this->open !== null) {
-            throw new LogicException('Entry ' . $this->open['name'] . ' is still open.');
+            throw new InvalidStateException('Entry ' . $this->open['name'] . ' is still open.');
         }
     }
 }
