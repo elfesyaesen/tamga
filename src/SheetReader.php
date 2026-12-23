@@ -205,7 +205,14 @@ final class SheetReader
                                         } elseif ($checked && ($dates[(int) $styles[$i]] ?? throw $this->error($letter . $n, 'unknown cell style'))) {
                                             $row[] = $this->days[$value] ?? $this->date($value);
                                         } else {
-                                            $row[] = $value + 0;
+                                            $value += 0;
+
+                                            // Google Sheets writes 5 as "5.0".
+                                            if (is_float($value) && $value < 1e15 && $value > -1e15 && $value === floor($value)) {
+                                                $value = (int) $value;
+                                            }
+
+                                            $row[] = $value;
                                         }
                                     } elseif ($type === 's') {
                                         $pool ??= $table->load();
@@ -449,10 +456,10 @@ final class SheetReader
                 }
 
                 if ($dates === []) {
-                    return $value + 0;
+                    return self::number($value);
                 }
 
-                return ($dates[(int) $style] ?? throw $this->error($ref, 'unknown cell style')) ? $this->date($value) : $value + 0;
+                return ($dates[(int) $style] ?? throw $this->error($ref, 'unknown cell style')) ? $this->date($value) : self::number($value);
 
             default:
                 return $this->other($type, $value, $ref);
@@ -502,6 +509,19 @@ final class SheetReader
     }
 
     /**
+     * A whole number is an int, however it is written (`5`, `5.0`, `5E0`),
+     * as far as Excel's 15 digits are exact. `rows()` has a copy of this.
+     *
+     * @param numeric-string $value
+     */
+    private static function number(string $value): int|float
+    {
+        $number = $value + 0;
+
+        return is_float($number) && abs($number) < 1e15 && $number === floor($number) ? (int) $number : $number;
+    }
+
+    /**
      * Serial number → date, or the number itself when it is not a date.
      *
      * @param numeric-string $value
@@ -512,7 +532,7 @@ final class SheetReader
 
         // Also keeps the integer arithmetic below in range.
         if ($serial < ($this->date1904 ? self::DAYS_1904 : 0) || $serial > XlsxSheet::MAX_DATE_SERIAL + 1) {
-            return $value + 0;
+            return self::number($value);
         }
 
         // Whole milliseconds: 23:59:59.9999 belongs to the next day.
@@ -526,7 +546,7 @@ final class SheetReader
 
         // 0 is a time without a date; 60 is 1900-02-29, which never existed.
         if ($day === 0 || $day === 60 || $day > XlsxSheet::MAX_DATE_SERIAL) {
-            return $value + 0;
+            return self::number($value);
         }
 
         $days = $day - XlsxSheet::UNIX_EPOCH_SERIAL + ($day < 60 ? 1 : 0);

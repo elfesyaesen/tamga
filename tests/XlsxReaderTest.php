@@ -161,6 +161,20 @@ final class XlsxReaderTest extends ReaderTestCase
         self::assertSame([1 => [null, '', "a\nb", 3]], $rows);
     }
 
+    public function testWholeNumbersAreIntegersHoweverTheyAreWritten(): void
+    {
+        $cells = '';
+
+        foreach (['5', '5.0', '-419.0', '5E3', '0.0', '-0.0', '5.5', '999999999999999.0', '1E+15', '1E+300'] as $i => $value) {
+            $cells .= '<c r="' . 'ABCDEFGHIJ'[$i] . '1"><v>' . $value . '</v></c>';
+        }
+
+        $expected = [1 => [5, 5, -419, 5000, 0, 0, 5.5, 999_999_999_999_999, 1.0E+15, 1.0E+300]];
+
+        self::assertSame($expected, $this->read($this->package('<row r="1">' . $cells . '</row>')));
+        self::assertSame($expected, $this->read($this->package('<row  r="1">' . str_replace('<v>', '<v >', $cells) . '</row>')), 'tag by tag');
+    }
+
     public function testErrorsAreValues(): void
     {
         $row = $this->read($this->package('<row r="1"><c r="A1" t="e"><v>#DIV/0!</v></c></row>'))[1];
